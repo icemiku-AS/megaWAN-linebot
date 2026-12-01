@@ -84,11 +84,16 @@ function isLineImageRecallRequest_(text) {
 function getAiInternalResearchKinds_(clause) {
   const kinds = [];
   const action = stripLineResearchLead_(clause);
+  const discussionSubject = clause.split(/(?:聊|討論)過/, 1)[0];
+  const localScope = /本群|群(?:組)?[裡內]|聊天室[裡內中]|我們(?:這[週周]|的)?(?:的)?新聞|新聞庫|ConversationLog|NewsInbox|WeeklySummary/i.test(discussionSubject);
+  if (!localScope && LINE_EXPLICIT_ONLINE_VERB_PATTERN.test(action)) return kinds;
+  const externalDiscussion = !localScope && /官方|官網|網站|論壇|網路上|網上|reddit|ptt|threads/i.test(discussionSubject);
   if (/收過|新聞庫|收件匣|NewsInbox|我們(?:這[週周]|的)?(?:的)?新聞|(?:群裡|群組(?:裡|內)|聊天室(?:裡|內|中)).{0,12}(?:新聞|素材)|(?:之前|以前|過去|舊).{0,12}(?:有沒有|是否有|收集|收錄).{0,12}新聞|(?:有沒有|是否|已經).{0,8}(?:收集|收錄)/i.test(clause)) {
     kinds.push('search_news_inbox');
   }
   if (isLineImageRecallRequest_(clause) ||
-      /聊過|討論過|ConversationLog|(?:群裡|群組(?:裡|內)|聊天室(?:裡|內|中))\s*(?:(?:有沒有(?:人)?)?(?:聊|談|說|提|貼|傳|討論)|的(?:訊息|對話|紀錄))/i.test(clause) ||
+      !externalDiscussion && /聊過|討論過/.test(clause) ||
+      /ConversationLog|(?:群裡|群組(?:裡|內)|聊天室(?:裡|內|中))\s*(?:(?:有沒有(?:人)?)?(?:聊|談|說|提|貼|傳|討論)|的(?:訊息|對話|紀錄))/i.test(clause) ||
       /^(?:查(?:詢|看|一下)?|找(?:找|一下)?|看(?:看|一下)?|整理)?\s*(?:(?:我們|本群|群內|這個聊天室|之前|以前)的?)?(?:對話|聊天)紀錄(?!功能|設定|備份|匯出)/.test(action)) {
     kinds.push('search_conversation_log');
   }

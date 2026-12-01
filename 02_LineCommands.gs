@@ -17,14 +17,20 @@ function hasTriggerPrefix(text) {
   });
 }
 
+const LINE_BOT_ADDRESS_PATTERN = /^(?:欸\s*)?(?:[#@](?:小浣|MEGA浣)|(?:小浣|MEGA浣)(?=[，,、：:\s]|幫我|幫忙|麻煩|請|(?:去)?(?:上網|聯網)|查(?:一下|查看|證|[這那]|此事|相關資料|\s)|搜(?:一下|尋|索)|[這那](?:件|個|則|篇)|$))[，,、：:\s]*/i;
+const LINE_SEARCH_REFERENCE_PATTERN = /^(?:[這那](?:一)?(?:件(?:事情?)?|個(?:事情?|問題|消息|資料|新聞|主題|API|截圖|圖片?|照片)?|則(?:消息|新聞|貼文)?|篇(?:文章)?|張(?:圖片?|截圖|照片)?|裡)|此事|(?:上面|剛[剛才]|前面)(?:的|說的)?(?:那件事|這件事|內容|資料)?)/i;
+const LINE_RESEARCH_JOIN_PATTERN = /(?:順便|另外|同時|並且|以及|(?:並|再|也)(?=請|幫我|上網|聯網|讀|查|比對|確認|摘要|整理))[，,\t ]*/;
+const LINE_WEB_SEARCH_OPTOUT_PATTERN = /(?:不用|不需要|不必|不要|別)\s*(?:(?:另外|順便|再|幫我|先|去|用)\s*)*(?:上網|聯網|(?:網路|網上|網絡)(?:上)?(?:查|找|搜)|(?:Google\s*)?(?:搜尋|搜索)|搜一下|查證)/i;
+const LINE_WEB_SEARCH_BOUNDARY_PATTERN = new RegExp(LINE_WEB_SEARCH_OPTOUT_PATTERN.source + '|([；;]|順便|另外|同時|並且|以及)', 'gi');
+const LINE_EXPLICIT_ONLINE_VERB_PATTERN = /^(?:(?:去|到|用)?(?:上網|聯網|網路|網絡|網上|外部).{0,8}?(?:查|找|搜)(?:詢|尋|索|一下)*|(?:查|找|搜尋|搜索).{0,8}?(?:網路|網絡|網上|外部)(?:上)?)/;
+
 function stripLineBotAddress_(text) {
-  return String(text || '').trim()
-    .replace(/^(?:[#@]小浣|(?:[#@]?MEGA浣|小浣)(?=[，,：:\s]|幫我|麻煩|請|$))[，,：:\s]*/i, '');
+  return String(text || '').trim().replace(LINE_BOT_ADDRESS_PATTERN, '');
 }
 
 function getLineRequestClauses_(text) {
   const plain = String(text || '').split(/\r?\n/).map(stripUrlsForWeeklyEditorial_).join('\n')
-    .replace(/(?:順便|另外|同時|並且|以及|(?:並|再|也)(?=請|幫我|上網|聯網|讀|查|比對|確認|摘要|整理))[，,\t ]*/g, '\n');
+    .split(LINE_RESEARCH_JOIN_PATTERN).join('\n');
   return (plain.match(/[^，,。！？!?；;\r\n]+[。！？!?]*/g) || []).map(stripLineBotAddress_).filter(Boolean);
 }
 
@@ -32,16 +38,64 @@ function stripLineResearchLead_(text) {
   return text.replace(/^(?:(?:也|再|先|請問|請你?|麻煩你?|幫我|幫忙|可以|能否|可否|能不能|想請)\s*)*/, '');
 }
 
-// 查詢的對象與範圍由同一分句決定，另一句查群內資料不會蓋掉連帶的外部問題。
-function isExplicitWebSearchRequest_(text) {
-  return getLineRequestClauses_(text).some(function(clause) {
-    if (getAiInternalResearchKinds_(clause).length ||
-        /(?:不用|不必|不要|別)(?:再|幫我|先)?\s*(?:上網|聯網|搜尋|搜索|查證)/.test(clause)) return false;
-    const action = stripLineResearchLead_(clause);
-    if (/^(?:去|到|用)?(?:上網|聯網|網路|網絡|網上|外部).{0,8}(?:查|找|搜)|^(?:查|找|搜尋|搜索).{0,8}(?:網路|網絡|網上|外部)/.test(action)) return true;
-    return /^(?:搜尋|搜索)(?!功能|欄|框|引擎|結果|介面)|^查(?:一下|證(?:一下|這|那|下列))/.test(action) ||
-      /^(?:請你?|麻煩你?|能否|可否|可以)?\s*(?:幫我|幫忙|請|麻煩)\s*(?:查(?!看)|找|搜尋|搜索)|^(?:請|麻煩|能否|可否|可以)\s*查證/.test(clause);
+function getLineWebSearchTargets_(text) {
+  // 否定可放在同一要求的前後。明示分開的要求各自判斷，保留內外部混合查詢。
+  const currentText = String(text || '').split(/\r?\n/).filter(function(line) {
+    return !/^\s*[>＞]/.test(line);
+  }).map(stripUrlsForWeeklyEditorial_).join('\n');
+  const requests = [];
+  let start = 0;
+  for (const boundary of currentText.matchAll(LINE_WEB_SEARCH_BOUNDARY_PATTERN)) {
+    // 完整的否定片語優先於連接詞，避免把「不用另外上網查」拆開。
+    if (!boundary[1]) continue;
+    requests.push(currentText.slice(start, boundary.index));
+    start = boundary.index + boundary[0].length;
+  }
+  requests.push(currentText.slice(start));
+  return requests.flatMap(function(request) {
+    if (LINE_WEB_SEARCH_OPTOUT_PATTERN.test(request)) return [];
+    const sentences = request.match(/[^。！？!?\r\n]+[。！？!?]*/g) || [];
+    return sentences.flatMap(function(sentence) {
+      const clauses = getLineRequestClauses_(sentence);
+      const targets = clauses.map(getLineWebSearchTarget_);
+      return targets.flatMap(function(target, index) {
+        if (target === null) return [];
+        // 口語停頓可把主題放到同一句的下一個分句，例如「查一下，Gemini Notebook API」。
+        if (targets[index + 1] === null && isLineSearchSubjectMissing_(target) &&
+            !getAiInternalResearchKinds_(clauses[index + 1]).length) {
+          return [clauses[index + 1].replace(/[。！？!?]+$/, '')];
+        }
+        return [target];
+      });
+    });
   });
+}
+
+function getLineWebSearchTarget_(clause) {
+  if (getAiInternalResearchKinds_(clause).length) return null;
+  const reference = LINE_SEARCH_REFERENCE_PATTERN.exec(clause);
+  const words = (reference ? clause.slice(reference[0].length) : clause).trim().replace(/^你(?=可以|能不能|可不可以|能否|幫我|幫忙|查一下)/, '');
+  const action = stripLineResearchLead_(words.replace(/^可不可以\s*/, '可以'));
+  const explicit = /^(?:(?:搜尋|搜索)(?!功能|欄|框|引擎|結果|介面)(?:一下)?|搜(?:一下|搜)|查(?:一下|查看|證(?:一下)?|(?=[這那]|此事|相關資料|\s)))/;
+  const asked = /^(?:幫我|幫忙|請|麻煩|(?:能否|可否|可以|可不可以)\s*(?:幫我|幫忙))/.test(words);
+  const verb = LINE_EXPLICIT_ONLINE_VERB_PATTERN.exec(action) || explicit.exec(action) ||
+    (asked ? /^(?:查(?!看|錯)(?:詢)?|找(?:找|一下)?)/.exec(action) : null);
+  if (!verb) return null;
+  return action.slice(verb[0].length).replace(/^[\s：:]+|[。！？!?\s]+$/g, '') || (reference ? reference[0] : '');
+}
+
+function isExplicitWebSearchRequest_(text) {
+  return getLineWebSearchTargets_(text).length > 0;
+}
+
+function isLineSearchSubjectMissing_(target) {
+  const subject = target.replace(LINE_SEARCH_REFERENCE_PATTERN, '').trim();
+  return /^(?:一下|的(?:事(?:情)?)?|相關|有關|更多|詳細|資料|資訊|消息|新聞|內容|來源|(?:有沒有|是否有|有|沒有)(?:後續|進展|進度|更新)|後續(?:如何|怎麼樣)|(?:是)?怎麼回事|好嗎|嗎|吧|啦|喔|就好|可以嗎|謝謝|拜託|\s)*$/.test(subject);
+}
+
+function lineSearchNeedsSubject_(targets, text, quote) {
+  if (!targets.length || quote && quote.status === 'text_found' || extractUrls(text).length) return false;
+  return targets.every(isLineSearchSubjectMissing_);
 }
 
 function isLineUrlResearchRequest_(text, explicitlyAddressed, hasUrl) {
@@ -399,7 +453,7 @@ function getHelpText() {
     '・引用圖片可問「幫我查最新進度」；一般聊天也可問「我們收過這則新聞嗎？」或「上週封存了什麼？」。',
     '・研究工具只讀目前聊天室資料；新增、封存、清理仍使用明確指令。',
     '・看圖支援 JPEG/PNG、每張最多 4 MiB；不永久保存原圖，逾時請重送。',
-    '・一般聊天預設不聯網；說「幫我查」或「搜尋」才會開 Google 搜尋，完成後另附來源。',
+    '・說「小浣查一下」再加主題即可搜尋，完成後另附來源。也能引用一則文字後說「小浣這件事幫我查一下」。',
     '・對小浣說「叫我毛球」或「記住我不吃香菜」，可以設定這個聊天室的稱呼和個人筆記。',
     '・#我的記憶 查看自己在本聊天室的設定。#忘記我 清除自己的稱呼和筆記。',
     '・貼網址：群組先收件，符合條件時會回一句點評。私訊單篇可直接回覆簡介。',

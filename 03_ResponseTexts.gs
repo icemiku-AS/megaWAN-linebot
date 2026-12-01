@@ -12,11 +12,20 @@
 // 3. 展示文案調整不得改變 Sheet 原始資料、指令語意或錯誤處理契約。
 // ======================================================
 
-const BOT_CURRENT_VERSION = 'v2.2.5 Group Chat Reply Handoff Edition';
-const BOT_CURRENT_VERSION_DATE = '2026-11-27';
+const BOT_CURRENT_VERSION = 'v2.2.6 Group Search & Quote Edition';
+const BOT_CURRENT_VERSION_DATE = '2026-12-01';
 const BOT_VERSION_HISTORY_LIMIT = 6;
 
 const BOT_VERSION_HISTORY = [
+  {
+    version: BOT_CURRENT_VERSION,
+    date: BOT_CURRENT_VERSION_DATE,
+    summary: '群組可以直接點名請小浣查資料。當句和引用都無法確定主題時，小浣會先問清楚。',
+    changes: [
+      '支援「小浣查一下」和「小浣這件事幫我查一下」等口語交辦。',
+      '處理跨逗號的「不用上網」，並區分外部討論與群內紀錄。'
+    ]
+  },
   {
     version: 'v2.2.5 Group Chat Reply Handoff Edition',
     date: '2026-11-27',
@@ -697,6 +706,12 @@ function getBotTextImageError_(failure) {
   const status = normalizeAiOptionalNumber_(failure && failure.httpStatus);
   return messages[code] + '\n錯誤代碼：' + code.toUpperCase() + (status >= 100 && status <= 599 ? '｜HTTP ' + status : '');
 }
+function getBotTextWebSearchSubjectNeeded_(quote) {
+  return quote && quote.status !== 'none'
+    ? '我沒讀到你引用的內容。可以重貼原文，或告訴我要查哪個主題嗎？'
+    : '你想查哪個主題？可以貼原文或給我關鍵字。';
+}
+
 function getBotTextWebSearchError_(failure) {
   const result = failure && failure.aiResult || failure;
   // 已執行的觀測由共用 helper 組裝，避免重複或矛盾的搜尋狀態提示。
