@@ -5,6 +5,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 const crypto = require('node:crypto');
 const root = path.resolve(__dirname, '..');
+const v226Version = 'v2.2.6 Group Search & Quote Edition';
 const v225Version = 'v2.2.5 Group Chat Reply Handoff Edition';
 const v224Version = 'v2.2.4 Trailblazer Banter, News Commentary & Deeper Context Edition';
 const files = fs.readdirSync(root).filter(name => name.endsWith('.gs'));
@@ -381,21 +382,21 @@ check('private quoted image accepts natural text and never guesses without quote
   const callCount = calls.length;
   context.handleLineEvent(event('text', 'user', { text: '#小浣 版本', quotedMessageId: '12345' }), now);
   assert.equal(calls.length, callCount, 'fixed command keeps priority over natural quote probing');
-  assert(replies.at(-1).text.includes(v225Version));
-  assert(replies.at(-1).text.includes('2026-11-27'));
+  assert(replies.at(-1).text.includes(v226Version));
+  assert(replies.at(-1).text.includes('2026-12-01'));
   const history = context.getBotVersionHistoryText_();
+  assert(history.indexOf(v226Version) >= 0 && history.indexOf(v226Version) < history.indexOf(v225Version));
   assert(history.includes(v225Version));
   assert(history.includes(v224Version));
   assert(history.indexOf(v225Version) < history.indexOf(v224Version));
   assert(history.indexOf(v224Version) < history.indexOf('v2.2.3 Heartflow, Member Memory & Daily Life Edition'));
   assert(history.indexOf('v2.2.3 Heartflow, Member Memory & Daily Life Edition') >= 0);
   assert(history.includes('v2.1.1 Context, Persona & Natural Wake-up Edition'));
-  assert(history.includes('v2.0.0 Gemini Architecture Edition'));
+  assert(!history.includes('v2.0.0 Gemini Architecture Edition'));
   assert(!history.includes('v1.17.0 Weekly News Archive Edition'));
   assert(history.indexOf('v2.1.0 Context, Persona & Natural Wake-up Edition') >= 0);
   assert(history.indexOf('v2.2.3 Heartflow, Member Memory & Daily Life Edition') < history.indexOf('v2.1.1 Context, Persona & Natural Wake-up Edition'));
   assert(history.indexOf('v2.1.1 Context, Persona & Natural Wake-up Edition') < history.indexOf('v2.1.0 Context, Persona & Natural Wake-up Edition'));
-  assert(history.indexOf('v2.1.0 Context, Persona & Natural Wake-up Edition') < history.indexOf('v2.0.0 Gemini Architecture Edition'));
 });
 check('non-image quote falls back to ordinary private chat', () => {
   fetchImpl = url => url.includes('api-data.line.me') ? response(404, 'not retrievable') : geminiCompletion('一般文字回答');
@@ -423,7 +424,7 @@ check('general chat only sends explicit Search to the paid project', () => {
     { title: '來源二', uri: 'https://example.org/two' }, { title: '來源三', uri: 'https://example.org/three' },
     { title: '不顯示', uri: 'https://example.org/four' }
   ];
-  for (const text of ['幫我查最新模型', '幫我查最近的研究', '請幫我查更新', '去網路找資料', '搜尋一下',
+  for (const text of ['幫我查最新模型', '幫我查最近的研究', '請幫我查更新', '去網路找天氣資料', '搜尋一下天氣',
     '查一下最新消息', '幫我查一下 https://example.org/page']) {
     reset();
     assert(context.isExplicitWebSearchRequest_(text), text);
@@ -584,7 +585,7 @@ check('retired commands are absent from help, prefix, parsing and group routing'
 check('Search metadata stays out of memory and source bubble keeps the fifth LINE slot', () => {
   const sourceUrl = 'https://source-metadata.example.org/story';
   fetchImpl = () => groundedGemini('可保存的最終主回答', [{ uri: sourceUrl, title: '可靠來源' }]);
-  context.handleLineEvent(event('text', 'user', { text: '搜尋一下這件事' }), now);
+  context.handleLineEvent(event('text', 'user', { text: '搜尋一下 Gemini Notebook API' }), now);
   const persisted = JSON.stringify([...cache.values(), rows, logs]);
   assert(!persisted.includes(sourceUrl)); assert(!persisted.includes('never persist search widget')); assert(!persisted.includes('never persist search query'));
   assert(!persisted.includes('never persist citation text'));
@@ -3501,13 +3502,14 @@ check('v1161 review news memory bridge keeps evidence and output contract withou
   });
 });
 check('version documents preserve refs and the inherited real Sheet ID gate', () => {
-  const upgradeFiles = ['00_Config.gs', '01_Main.gs', '03_ResponseTexts.gs', '08_ChatWake.gs'];
+  const upgradeFiles = ['01_Main.gs', '02_LineCommands.gs', '03_ResponseTexts.gs', '07_LineImages.gs', '08_ChatWake.gs',
+    '10_AiService.gs', '14_AiTools.gs', '37_WeeklyNotes.gs'];
   for (const file of ['README.md', 'CURRENT_VERSION.md']) {
     const doc = fs.readFileSync(path.join(root, file), 'utf8');
     assert(!/尚未(?:提交|推送|合併)|未合併至 main/.test(doc), file);
-    assert(doc.includes('hotfix/v225-chat-reply-handoff')); assert(doc.includes('5d82d20'));
-    assert(doc.includes(v225Version)); assert(doc.includes('2026-11-27'));
-    const updateLine = doc.split(/\r?\n/).find(line => line.trimStart().startsWith('- 更新 `00_Config.gs`'));
+    assert(doc.includes('hotfix/v226-group-search')); assert(doc.includes('e41a06d'));
+    assert(doc.includes(v226Version)); assert(doc.includes('2026-12-01'));
+    const updateLine = doc.split(/\r?\n/).find(line => line.trimStart().startsWith('- 更新 `01_Main.gs`'));
     assert(updateLine, file);
     assert.deepEqual([...updateLine.matchAll(/`([^`]+\.gs)`/g)].map(match => match[1]), upgradeFiles, file);
     assert(doc.includes('Git')); assert(doc.includes('refs'));
@@ -4595,6 +4597,198 @@ check('v210 Search and internal tools agree on the scope of each current clause'
   }
 });
 
+check('v226 named oral Search bypasses the hot-chat cooldown and sends sources', () => {
+  dispatchWake(wakeEvent('#小浣 聊一下今天的事'));
+  now += 2000;
+  fetchImpl = url => isGateFetch(url) ? geminiCompletion(wakeDecision('ignore')) : groundedGemini('Notebook API 搜尋結果');
+  const search = wakeEvent('小浣查一下Gemini Notebook API 開放 API 的事情', { dedup: true });
+  dispatchWake(search);
+  dispatchWake(search);
+  assert.equal(calls.length, 2);
+  assert(!calls.some(call => isGateFetch(call.url)));
+  assert.deepEqual(keyReads, ['GEMINI_API_KEY', 'GEMINI_SEARCH_API_KEY']);
+  assert.equal(replies.at(-1).text, 'Notebook API 搜尋結果');
+  assert.match(replies.at(-1).finalText, /example\.org\/source/);
+});
+
+check('v226 an explicit search takes its missing subject from exact same-room text only', () => {
+  const quote = quoteRecord('987625', 'author', 'Gemini Notebook API 公告主題');
+  const ambient = quoteRecord('987626', 'someone', '另一個主題是 GPT 額度');
+  withStubs({ getSpreadsheet_: () => ({ getSheetByName: () => readOnlySheet([quote, ambient]) }) }, () => {
+    fetchImpl = () => groundedGemini('查到公告');
+    dispatchWake(wakeEvent('小浣這件事幫我查一下', { quotedMessageId: quote.MessageId }));
+    assert.equal(calls.length, 1);
+    const payload = JSON.parse(calls[0].options.payload);
+    assert.equal(requestData(payload, 'TEXT_QUOTE_CONTEXT').find(item => item.relation === 'current_direct').text, quote.Text);
+    assert.equal(latestMetadata().usedWebSearch, true);
+    dispatchWake(wakeEvent('小浣查一下 Gemini Notebook API', { quotedMessageId: '987627' }));
+    assert.equal(calls.length, 2);
+    assert(!calls.some(call => call.url.includes('api-data.line.me')));
+    assert.equal(replies.at(-1).text, '查到公告');
+  });
+});
+
+check('v226 an unavailable quote asks without Gemini and the same author can supply a subject immediately', () => {
+  const otherRoomQuote = quoteRecord('987629', 'author', '另一房的主題', { ConversationId: 'group:another' });
+  withStubs({ getSpreadsheet_: () => ({ getSheetByName: () => readOnlySheet([otherRoomQuote]) }) }, () => {
+    fetchImpl = () => response(404, 'not retrievable');
+    dispatchWake(wakeEvent('小浣幫我查一下相關資料', { quotedMessageId: otherRoomQuote.MessageId }));
+    assert.equal(calls.length, 1);
+    assert(calls[0].url.includes('api-data.line.me'));
+    assert.deepEqual(keyReads, []);
+    assert.match(replies.at(-1).text, /沒讀到你引用的內容/);
+    const state = context.readLineChatState_(context.getLineChatStateKey_('group:group1'));
+    assert(!state.hotChat);
+    assert(!context.hasRecentLineSearchClarification_(state, 'another', now));
+    assert(!context.hasRecentLineSearchClarification_(state, 'user1', now - 1));
+    now += 1000;
+    fetchImpl = url => isGateFetch(url) ? geminiCompletion(wakeDecision('ignore')) : groundedGemini('明確主題已查');
+    dispatchWake(wakeEvent('查一下 Gemini Notebook API 開放 API 的事情'));
+    assert.equal(calls.length, 2);
+    assert.equal(replies.at(-1).text, '明確主題已查');
+    assert(!context.hasRecentLineSearchClarification_(context.readLineChatState_(context.getLineChatStateKey_('group:group1')), 'user1', now));
+    dispatchWake(wakeEvent('小浣，這個你可以幫我查一下嗎？'));
+    assert.equal(calls.length, 2);
+    assert.match(replies.at(-1).text, /你想查哪個主題/);
+    dispatchWake(wakeEvent('小浣查這件事情'));
+    assert.equal(calls.length, 2);
+    assert.match(replies.at(-1).text, /你想查哪個主題/);
+  });
+});
+
+check('v226 oral Search respects opt-outs, outside discussion, and distinct subtasks', () => {
+  for (const [text, search, internal] of [
+    ['小浣，幫我搜一下 Gemini Notebook API', true, []],
+    ['小浣，查查看 Gemini Notebook API', true, []],
+    ['小浣，不用上網，幫我查一下 Gemini Notebook API', false, []],
+    ['小浣，幫我查一下 Gemini Notebook API，不用上網', false, []],
+    ['小浣，不必再查證 Gemini Notebook API', false, []],
+    ['小浣查錯啦', false, []],
+    ['小浣昨天說她要查一下', false, []],
+    ['小浣，幫我查 Google 官方有沒有討論過 Notebook API', true, []],
+    ['小浣，幫我查我們群裡有沒有討論過 Google 官方的 Notebook API', false, ['search_conversation_log']],
+    ['幫我查我們群裡有沒有討論過 Notebook API，不用上網，另外上網查 Gemini Notebook API', true, ['search_conversation_log']]
+  ]) {
+    assert.equal(context.isExplicitWebSearchRequest_(text), search, text);
+    assert.deepEqual(Array.from(context.getAiRequiredResearch_(text), task => task.name), internal, text);
+  }
+  dispatchWake(wakeEvent('#小浣 幫我查一下 Gemini Notebook API，不用上網'));
+  assert.deepEqual(keyReads, ['GEMINI_API_KEY']);
+  assert(!JSON.parse(calls[0].options.payload).tools.some(tool => 'google_search' in tool));
+
+  reset();
+  dispatchWake(wakeEvent('#小浣 這張圖是哪個版本？不用上網查最新資料', { quotedMessageId: '987756' }));
+  assert.equal(calls.length, 2);
+  assert.deepEqual(keyReads, ['GEMINI_API_KEY']);
+  assert(!JSON.parse(calls[1].options.payload).tools);
+  assert(!context.getWeeklyNoteResearchIntent_('幫我註記到本週新聞，順便幫我查一下活動改期，不用上網').search);
+});
+
+check('v226 Search opt-outs survive compound wording without blocking a separate search', () => {
+  for (const text of ['#小浣 這次不用另外上網查 Gemini Notebook API',
+    '小浣，幫我查一下 Gemini Notebook API，不用 Google 搜尋']) {
+    reset();
+    dispatchWake(wakeEvent(text));
+    assert(!context.isExplicitWebSearchRequest_(text), text);
+    assert(!keyReads.includes('GEMINI_SEARCH_API_KEY'), text);
+  }
+  const mixed = '#小浣 不用 Google 搜尋 Notebook API，另外上網查今天的天氣';
+  assert.deepEqual(Array.from(context.getLineWebSearchTargets_(mixed)), ['今天的天氣']);
+});
+
+check('v226 Search distinguishes a topic after a comma from follow-up words about an unknown subject', () => {
+  fetchImpl = () => groundedGemini('已查公告');
+  dispatchWake(wakeEvent('#小浣 查一下，Gemini Notebook API 開放了沒'));
+  assert.deepEqual(keyReads, ['GEMINI_SEARCH_API_KEY']);
+  assert.equal(replies.at(-1).text, '已查公告');
+  assert.deepEqual(Array.from(context.getLineWebSearchTargets_('#小浣 查一下這件事，Gemini Notebook API 開放了沒')), ['Gemini Notebook API 開放了沒']);
+
+  dispatchWake(wakeEvent('小浣查一下這件事有沒有後續'));
+  assert.equal(calls.length, 1);
+  assert.match(replies.at(-1).text, /你想查哪個主題/);
+});
+
+check('v226 Search probes an unknown quoted image when the search depends on the quote', () => {
+  for (const text of ['#小浣 幫我查一下這個截圖', '#小浣 幫我查一下相關資料']) {
+    reset();
+    fetchImpl = url => url.includes('api-data.line.me') ? response(200, '', { 'Content-Type': 'image/png' }, png)
+      : groundedGemini('查到截圖主題');
+    dispatchWake(wakeEvent(text, { quotedMessageId: '987800' }));
+    assert(calls[0].url.includes('api-data.line.me'), text);
+    assert.equal(latestMetadata().task, 'multimodal_research');
+    assert.equal(latestMetadata().usedWebSearch, true);
+    assert.equal(replies.at(-1).text, '查到截圖主題');
+  }
+  reset();
+  fetchImpl = () => response(404, 'not retrievable');
+  dispatchWake(wakeEvent('#小浣 幫我查一下相關資料', { quotedMessageId: '987801' }));
+  assert.equal(calls.length, 1);
+  assert(calls[0].url.includes('api-data.line.me'));
+  assert.deepEqual(keyReads, []);
+  assert.match(replies.at(-1).text, /沒讀到你引用的內容/);
+});
+
+check('v226 an explicit online source wins over an ambiguous discussion phrase', () => {
+  const text = '#小浣 幫我上網查 OpenAI 有沒有討論過 Codex 額度';
+  fetchImpl = () => groundedGemini('已查公開來源');
+  dispatchWake(wakeEvent(text));
+  assert.deepEqual(keyReads, ['GEMINI_SEARCH_API_KEY']);
+  assert.equal(latestMetadata().usedWebSearch, true);
+  assert.equal(context.getAiRequiredResearch_(text).length, 0);
+  for (const local of ['幫我查我們群裡有沒有討論過 OpenAI 的 Codex 額度', '幫我上網查我們群裡有沒有討論過 OpenAI 的 Codex 額度']) {
+    assert(!context.isExplicitWebSearchRequest_(local));
+    assert.deepEqual(Array.from(context.getAiRequiredResearch_(local), item => item.name), ['search_conversation_log']);
+  }
+});
+
+check('v226 search clarification survives eight other replies, stays scoped, and expires at 90 seconds', () => {
+  let sent = 0;
+  withStubs({ replyToLine: transportReply }, () => {
+    fetchImpl = url => url.includes('/message/reply') ? response(200, { sentMessages: [{ id: String(710000 + ++sent) }] })
+      : isGateFetch(url) ? geminiCompletion(wakeDecision('ignore')) : groundedGemini('已查補上的主題');
+    const started = now;
+    dispatchWake(wakeEvent('小浣幫我查一下這件事'));
+    const key = context.getLineChatStateKey_('group:group1');
+    for (let i = 0; i < 8; i++) {
+      now += 1000;
+      dispatchWake(wakeEvent('#版本', { user: 'other' }));
+    }
+    const state = context.readLineChatState_(key);
+    assert.equal(state.replies.length, 8);
+    assert(context.hasRecentLineSearchClarification_(state, 'user1', now));
+    assert(!context.hasRecentLineSearchClarification_(state, 'other', now));
+    assert(!context.hasRecentLineSearchClarification_(context.readLineChatState_(context.getLineChatStateKey_('group:another')), 'user1', now));
+    now = started + 89000;
+    dispatchWake(wakeEvent('查一下 Gemini Notebook API'));
+    assert.deepEqual(keyReads, ['GEMINI_SEARCH_API_KEY']);
+    assert.equal(sent, 10);
+    assert(!context.hasRecentLineSearchClarification_(context.readLineChatState_(key), 'user1', now));
+    now = started + 90000;
+    assert(context.hasRecentLineSearchClarification_(state, 'user1', now));
+    now++;
+    assert(!context.hasRecentLineSearchClarification_(state, 'user1', now));
+  });
+});
+
+check('v226 accepted oral Search reports missing grounding, quota, and local budget failures', () => {
+  for (const [provider, code] of [[() => geminiCompletion(), 'SEARCH_NOT_EXECUTED'],
+    [() => response(429, { error: { status: 'RESOURCE_EXHAUSTED' } }), 'QUOTA_UNKNOWN'],
+    [null, 'LOCAL_TIME_BUDGET']]) {
+    reset();
+    const search = wakeEvent('小浣幫我搜一下 Gemini Notebook API');
+    if (provider) {
+      fetchImpl = provider;
+      dispatchWake(search);
+    } else withStubs({ buildAiCallOptionsForExecutionContext_: () => null }, () => dispatchWake(search));
+    assert.equal(replies.length, 1);
+    assert(replies[0].text.includes(code), replies[0].text);
+  }
+  reset(); pending = { text: '上一個結果' };
+  dispatchWake(wakeEvent('小浣查一下 Gemini Notebook API'));
+  assert.match(replies[0].text, /這則搜尋尚未處理/);
+  assert.equal(calls.length, 0);
+});
+
 check('v223 exact delivered quote bypasses the gate and cooldown without a second lease or redelivery', () => {
   const replyId = '90071992547409971';
   const sent = [];
@@ -4880,7 +5074,7 @@ check('v225 a third fragment releases the room and pauses only the original spea
   assert.equal(releasedLease, undefined);
   assert.equal(calls.length, 3, 'only the other speaker can start another gate call');
   assert.deepEqual(replies.map(reply => reply.token), [version.replyToken]);
-  assert(replies[0].text.includes(v225Version));
+  assert(replies[0].text.includes(v226Version));
   assert.deepEqual(wakeStatuses().map(status => status.outcome), [
     'skipped_reply_handoff_limit', 'gatekeeper_ignore', 'skipped_reply_handoff_limit', 'skipped_stale_reply', 'skipped_stale_reply'
   ]);

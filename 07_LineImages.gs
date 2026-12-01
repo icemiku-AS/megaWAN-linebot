@@ -45,7 +45,8 @@ function analyzeLineImage_(event, conversationId, messageId, question, execution
     const internalOnly = getLineRequestClauses_(safeQuestion).some(function(clause) {
       return getAiInternalResearchKinds_(clause).length > 0;
     });
-    const needsSearch = isExplicitWebSearchRequest_(safeQuestion) || !internalOnly && /最新|查證|來源|即時/.test(safeQuestion);
+    const needsSearch = isExplicitWebSearchRequest_(safeQuestion) || !internalOnly &&
+      !LINE_WEB_SEARCH_OPTOUT_PATTERN.test(stripUrlsForWeeklyEditorial_(safeQuestion)) && /最新|查證|來源|即時/.test(safeQuestion);
     const clientToolNames = selectImageResearchToolNames_(safeQuestion);
     const research = needsSearch || clientToolNames.length > 0;
     const result = runAiMemoryTask(research ? 'multimodal_research' : 'image_analysis', conversationId, historyText, [

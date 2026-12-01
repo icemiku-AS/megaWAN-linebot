@@ -63,7 +63,7 @@ function getWeeklyNoteResearchIntent_(text) {
   });
   const requestText = requests.join('\n');
   const url = isLineUrlResearchRequest_(requestText, true, urls.length > 0);
-  return { search: isExplicitWebSearchRequest_(requestText), url: url,
+  return { search: isExplicitWebSearchRequest_(text) && isExplicitWebSearchRequest_(requestText), url: url,
     question: url ? requestText + '\n' + urls.join('\n') : requestText };
 }
 

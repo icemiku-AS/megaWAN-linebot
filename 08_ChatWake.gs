@@ -3,6 +3,7 @@
 const CHAT_WEBHOOK_EVENT_TTL_MS = 20 * 60 * 1000;
 const MAX_RECENT_LINE_REPLIES = 8;
 const MAX_RECENT_LINE_HANDOFF_STOPS = 8;
+const MAX_ACTIVE_LINE_SEARCH_CLARIFICATIONS = 24;
 const CHAT_EASTER_EGG_STATE_PROPERTY = 'CHAT_EASTER_EGG_STATE';
 
 function getLineChatStateKey_(conversationId) {
@@ -89,6 +90,13 @@ function getLineHotChat_(state, eventAtMs, now) {
   const hot = state && state.hotChat;
   return hot && hot.at <= eventAtMs && hot.at > (state.resetAtMs || 0) && now - hot.at <= CHAT_FOLLOW_UP_WINDOW_MS
     ? hot : null;
+}
+
+function hasRecentLineSearchClarification_(state, userId, eventAtMs) {
+  if (!userId || !state || !state.searchClarifications) return false;
+  const at = state.searchClarifications[userId];
+  return Number.isFinite(at) && at <= eventAtMs && at > (state.resetAtMs || 0) &&
+    Date.now() - at <= CHAT_FOLLOW_UP_WINDOW_MS;
 }
 
 function getLineChatWakeSignals_(event, key, state, text, quote, weeklyNoteRequested) {
@@ -291,10 +299,10 @@ function finishLineAutoReply_(key, leaseId) {
   } catch (ignore) { /* 遺留的接話資格會到期。 */ }
 }
 
-function rememberLineReply_(key, snapshot, event, receipt, startsFollowUp, leaseId, triggerType) {
+function rememberLineReply_(key, snapshot, event, receipt, startsFollowUp, leaseId, triggerType, searchClarification) {
   if (!key || !snapshot || !receipt.sentAtMs) return;
   const ids = (receipt.messageIds || []).filter(isExactLineMessageId_);
-  if (!ids.length && !startsFollowUp) return;
+  if (!ids.length && !startsFollowUp && !searchClarification) return;
   try {
     withDataMutationLock_(function() {
       const state = readLineChatState_(key);
@@ -311,10 +319,19 @@ function rememberLineReply_(key, snapshot, event, receipt, startsFollowUp, lease
           chain: triggerType === 'follow_up' && state.hotChat ? state.hotChat.chain + 1 : 0 };
       }
       const replies = Array.isArray(state.replies) ? state.replies : [];
-      replies.push({ at: receipt.sentAtMs,
-        userId: startsFollowUp && typeof userId === 'string' && userId.length <= 128 ? userId : '', ids: ids });
+      const author = typeof userId === 'string' && userId.length <= 128 ? userId : '';
+      replies.unshift({ at: receipt.sentAtMs, userId: startsFollowUp ? author : '', ids: ids });
       state.replies = replies.filter(function(reply) { return reply.at > Date.now() - AMBIENT_CHAT_WINDOW_MS; })
         .sort(function(a, b) { return b.at - a.at; }).slice(0, MAX_RECENT_LINE_REPLIES);
+      // 釐清按提問者與時間保留，不受群組最近八筆已送達回覆影響。
+      const since = receipt.sentAtMs - CHAT_FOLLOW_UP_WINDOW_MS;
+      const clarifications = Object.entries(state.searchClarifications || {}).filter(function(entry) {
+        return entry[1] >= since && !(entry[0] === author && (searchClarification || startsFollowUp));
+      });
+      if (searchClarification && author) clarifications.push([author, receipt.sentAtMs]);
+      if (clarifications.length) {
+        state.searchClarifications = Object.fromEntries(clarifications.slice(-MAX_ACTIVE_LINE_SEARCH_CLARIFICATIONS));
+      } else delete state.searchClarifications;
       props.setProperty(key, JSON.stringify(state));
       if (triggerType === 'easter_egg' || triggerType === 'news_url_comment') {
         const cooldowns = readChatEasterEggState_();

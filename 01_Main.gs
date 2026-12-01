@@ -187,6 +187,7 @@ function handleLineEvent(event, webhookStartedAtMs, fromWebhook) {
 
   const commandInfo = parseCommand(userText);
   const directCall = userText.includes('#小浣') || isLineBotMention_(event.message);
+  const searchTargets = commandInfo.mode === 'chat' ? getLineWebSearchTargets_(commandInfo.userPrompt) : [];
   const canRunFixedCommands = sourceType === 'user' || hasTriggerPrefix(userText);
   const helpText = canRunFixedCommands && getHelpTextByCommand_(userText);
   const cleanupInfo = canRunFixedCommands && getCleanupCommandInfo_(userText);
@@ -204,6 +205,9 @@ function handleLineEvent(event, webhookStartedAtMs, fromWebhook) {
   turnContext.quoteLookup = quoteLookup;
   const quotesBot = isLineQuoteOfDeliveredBot_(event, turnContext.lineChatState, textQuote, before);
   const quoteFastLane = quotesBot && !isLineChatClosingNoise_(userText);
+  const directSearch = isGroupLike && searchTargets.length > 0 && (LINE_BOT_ADDRESS_PATTERN.test(userText) ||
+    !quotedMessageId && hasRecentLineSearchClarification_(turnContext.lineChatState, turnContext.currentUserId, before));
+  const directRequest = directCall || directSearch;
   const playfulFastLane = isGroupLike && commandInfo.mode === 'chat' && isDirectLinePlayfulRequest_(userText);
   const memberRequest = commandInfo.mode === 'chat' && !helpText && !cleanupInfo
     ? getLineMemberMemoryRequest_(event.message.text, event.message, sourceType === 'user' || directCall || quoteFastLane) : null;
@@ -217,9 +221,12 @@ function handleLineEvent(event, webhookStartedAtMs, fromWebhook) {
     !/^#小浣\s+(?:版本(?:紀錄)?|reset)$/.test(userText) && !helpText && !cleanupInfo && (
     sourceType === 'user'
       ? (!hasTriggerPrefix(userText) || userText.startsWith('#小浣'))
-      : (isGroupLike && directCall)
+      : (isGroupLike && directRequest)
   );
-  const isNaturalQuotedImageRequest = !memberRequest && !quoteIsText && isNaturalQuoteRequest;
+  // 明示主題可直接搜尋；若搜尋依賴未知引用，先用既有的有界圖片探測確認內容。
+  const wantsQuotedImage = !searchTargets.length || lineSearchNeedsSubject_(searchTargets, commandInfo.userPrompt, textQuote) ||
+    /[這那]一?(?:張|個)?(?:圖|截圖|照片)|圖中|圖上/.test(userText);
+  const isNaturalQuotedImageRequest = !memberRequest && !quoteIsText && isNaturalQuoteRequest && wantsQuotedImage;
   const isTextQuoteRequest = !memberRequest && quoteIsText && (isNaturalQuoteRequest || quoteFastLane);
   const isQuotedImageRequest = commandInfo.mode === 'image_analysis' || isNaturalQuotedImageRequest;
   let asksForNote = !memberRequest && commandInfo.mode === 'chat' && isWeeklyNoteRequest_(commandInfo.userPrompt);
@@ -231,7 +238,7 @@ function handleLineEvent(event, webhookStartedAtMs, fromWebhook) {
   turnContext.weeklyNoteResearch = asksForNote ? getWeeklyNoteResearchIntent_(commandInfo.userPrompt) : null;
   const isResearchUrlRequest = commandInfo.mode === 'chat' && (memberRequest ? isLineUrlResearchRequest_(memberRequest.question, true)
     : asksForNote ? turnContext.weeklyNoteResearch.url
-    : isLineUrlResearchRequest_(commandInfo.userPrompt, sourceType === 'user' || directCall || quoteFastLane || playfulFastLane));
+    : isLineUrlResearchRequest_(commandInfo.userPrompt, sourceType === 'user' || directRequest || quoteFastLane || playfulFastLane));
   // 看圖問題也屬圖片輸入；先遮蔽編碼，再交給 Sheet 或 Pending Reply 流程。
   if (isQuotedImageRequest) {
     userText = redactAiMediaText_(userText);
@@ -264,7 +271,8 @@ function handleLineEvent(event, webhookStartedAtMs, fromWebhook) {
         isQuotedImageRequest ? (commandInfo.mode === 'image_analysis' ? '\n\n這張圖片尚未分析，請重新回覆圖片再問一次。' : '\n\n這則引用尚未處理，請重新引用再問一次。') :
         isResearchUrlRequest ? '\n\n這個網址問題尚未研究，請再問一次。' :
         memberRequest ? '\n\n這則個人記憶指令尚未處理，請再叫我一次。' :
-        asksForNote && (directCall || sourceType === 'user' || quoteFastLane) ? '\n\n這筆註記尚未處理，請再叫我一次。' : '');
+        asksForNote && (directCall || sourceType === 'user' || quoteFastLane) ? '\n\n這筆註記尚未處理，請再叫我一次。' :
+        searchTargets.length && (directRequest || quoteFastLane || sourceType === 'user') ? '\n\n這則搜尋尚未處理，請再問一次。' : '');
   }, pendingReceipt);
 
   if (pendingDelivery) {
@@ -278,7 +286,7 @@ function handleLineEvent(event, webhookStartedAtMs, fromWebhook) {
   // 群組一般訊息：沒有觸發詞但含網址 → 靜默進 NewsUrlQueue
   // ======================================================
 
-  if (isGroupLike && !canRunFixedCommands && !directCall) {
+  if (isGroupLike && !canRunFixedCommands && !directRequest) {
     if (shouldUseWebReading(userText) && !isResearchUrlRequest && !asksForNote && !memberRequest && !quoteFastLane) {
       let intake;
       try {
@@ -574,13 +582,23 @@ function buildLineChatReply_(event, conversationId, text, executionContext, deci
   } : null;
   if (memberReply && !memberRequest.question) return memberReply;
   if (memberReply) text = memberRequest.question;
-  loadLineAmbientContext_(conversationId, executionContext);
   const easterEgg = !!decision && decision.triggerType === 'easter_egg';
-  const note = !easterEgg && context.weeklyNoteRequested && (!decision || decision.noteAction === 'save_weekly_note')
-    ? saveLineWeeklyNotes_(event, conversationId, text, executionContext, context.lineChatKey, lease) : null;
+  let note = null;
+  if (!easterEgg && context.weeklyNoteRequested && (!decision || decision.noteAction === 'save_weekly_note')) {
+    loadLineAmbientContext_(conversationId, executionContext);
+    note = saveLineWeeklyNotes_(event, conversationId, text, executionContext, context.lineChatKey, lease);
+  }
   const noteAck = note ? formatWeeklyNoteAcknowledgement_(note) : '';
   const research = noteAck ? context.weeklyNoteResearch : null;
-  const search = !easterEgg && (research ? research.search : isExplicitWebSearchRequest_(text));
+  const searchText = research ? research.question : text;
+  const searchTargets = easterEgg ? [] : getLineWebSearchTargets_(searchText);
+  const search = research ? research.search : searchTargets.length > 0;
+  const hasNoteSubject = note && note.status === 'ok' && (note.saved.length || note.existing.length);
+  if (search && !hasNoteSubject && lineSearchNeedsSubject_(searchTargets, searchText, context.textQuote)) {
+    const clarification = getBotTextWebSearchSubjectNeeded_(context.textQuote);
+    return { text: noteAck ? noteAck + '\n\n' + clarification : clarification, mode: 'web_search_clarification',
+      weeklyNotesBoundary: noteAck ? note.clearedAtMs : undefined };
+  }
   const noteReply = noteAck ? { text: noteAck, mode: 'weekly_note', followUp: true, leaseId: lease,
     weeklyNotesBoundary: note.clearedAtMs } : null;
   if (noteReply && !research.question) {
@@ -590,6 +608,7 @@ function buildLineChatReply_(event, conversationId, text, executionContext, deci
     stageLineNoteMemory_(conversationId, text, noteReply.text, executionContext);
     return noteReply;
   }
+  loadLineAmbientContext_(conversationId, executionContext);
   const options = buildAiCallOptionsForExecutionContext_(executionContext, {
     forceWebSearch: search, maxModelCalls: decision && !decision.fastLane ? 1 : 2,
     disableClientResearch: easterEgg,
@@ -602,7 +621,7 @@ function buildLineChatReply_(event, conversationId, text, executionContext, deci
       stageLineNoteMemory_(conversationId, text, noteReply.text, executionContext);
       return noteReply;
     }
-    if (decision) return null;
+    if (decision && !search) return null;
     const searchFailure = result && result.errorType === 'ai_web_search_failed';
     return { text: result && result.errorType === 'ai_required_evidence_failed' ? getBotTextRequiredEvidenceError_(result)
       : searchFailure ? getBotTextWebSearchError_(result) : getBotTextAiError_(result || createAiExecutionBudgetError_()),
@@ -654,7 +673,8 @@ function sendLineReplyWithLog_(event, conversationId, context, reply) {
   }
   if (receipt.sentAtMs && commitMemory) commitMemory(receipt, reply.memoryText || reply.text);
   logAssistantReplyToSheet(event, conversationId, reply.mode === 'member_memory' ? '[個人記憶操作回覆]' : reply.text, reply.mode, receipt);
-  rememberLineReply_(context.lineChatKey, context.lineChatState, event, receipt, reply.followUp, reply.leaseId, reply.triggerType);
+  rememberLineReply_(context.lineChatKey, context.lineChatState, event, receipt, reply.followUp, reply.leaseId, reply.triggerType,
+    reply.mode === 'web_search_clarification');
   return !!receipt.sentAtMs;
 }
 
