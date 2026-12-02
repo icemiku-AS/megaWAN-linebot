@@ -1056,7 +1056,7 @@ check('deployment guides keep auto off through setup, update Web App, verify man
     assert(start >= 0 && setup > 0 && deploy > setup && manual > deploy && enable > manual && install > enable, name);
     assert(section.slice(0, deploy).includes('autoEnabled=false'));
     assert(section.slice(deploy, enable).includes('#版本'));
-    assert(section.slice(deploy, enable).includes('v2.2.6'));
+    assert(section.slice(deploy, enable).includes('v2.2.7'));
   }
 });
 
@@ -1354,8 +1354,8 @@ check('queue diagnostics never contain task identifiers, scope, source URLs or r
   assert(!e.logs.join('').includes('https://'));
 });
 check('ambiguous final queue flush failure never creates a second reply or regenerates a committed result', () => {
-  const e = env(), work = queueWork(e), calls = queueServices(e); let flushes = 0;
-  e.setFlush(() => { if (++flushes === 2) throw Error('PRIVATE_FINAL_FLUSH'); });
+  const e = env(), work = queueWork(e), calls = queueServices(e);
+  e.setFlush(() => { if (work.sheet.records()[0].Status === 'done') throw Error('PRIVATE_FINAL_FLUSH'); });
   assert.equal(work.run().status, 'failed'); assert.equal(work.sheet.records()[0].Status, 'done');
   e.setFlush(null);
   const persisted = JSON.stringify([...e.sheets].map(([name, sheet]) => [name, sheet.data]));
@@ -1481,7 +1481,7 @@ check('long pending replies survive storage and LINE delivery without truncation
     (i + 1) + '. The team needs one more check before the launch.').join('\n');
   e.c.createPendingReplyFromTask({ conversationId: 'group:a', sourceType: 'group', groupId: 'a' }, text, 'news_url_failed');
   assert.equal(scopeRows(e, 'PendingReplies')[0].ReplyText, text);
-  const expected = e.c.getBotTextPendingDelivery_(text, false);
+  const expected = e.c.getBotTextPendingDelivery_(text, false, 'news_url_failed');
   assert(e.c.deliverPendingReply_('group:a', 'test-only-reply-token'));
   const payload = JSON.parse(e.fetches.at(-1).options.payload);
   assert(payload.messages.length <= 5); assert(payload.messages.every(message => message.text.length <= 4900));
@@ -1566,7 +1566,7 @@ check('pending replies preserve paired Unicode through successful LINE acknowled
   const text = '說明。\n\n' + '🙂'.repeat(12000);
   e.c.createPendingReplyFromTask({ conversationId: 'group:a', sourceType: 'group', groupId: 'a' }, text, 'news_url_failed');
   assert.equal(scopeRows(e, 'PendingReplies')[0].ReplyText, text);
-  const expected = e.c.getBotTextPendingDelivery_(text, false);
+  const expected = e.c.getBotTextPendingDelivery_(text, false, 'news_url_failed');
   assert(e.c.deliverPendingReply_('group:a', 'test-only-reply-token'));
   const payload = JSON.parse(e.fetches.at(-1).options.payload);
   assert(payload.messages.length <= 5); assert(payload.messages.every(message => message.text.isWellFormed() && message.text.length <= 4900));
@@ -2833,6 +2833,239 @@ check('v224 the optional news switch and the chat interjection switch are indepe
     assert.equal(scopeRows(e, 'NewsUrlQueue').length, 1);
     assert.equal(e.fetches.length, enabled ? 3 : 0);
   }
+});
+
+check('v227 weekly reports resolve this sample’s speakers in generated fields on fresh and cached renders', () => {
+  const e = env(), { items, ids } = editorial(e, 1);
+  const members = e.c.ensureMemberMemorySheet_();
+  const add = (room, user, name) => e.c.appendRowByHeaders_(members,
+    { ConversationId: room, UserId: user, Nickname: name, Notes: 'PRIVATE_NOTE' });
+  add('group:a', 'alice', '小甲'); add('group:a', 'bob', '阿乙'); add('group:b', 'alice', '別房稱呼');
+  e.sheets.get('ConversationLog').appendRow([new Date(end).toISOString(), 'group:a', 'user', 'input', 'bob', '我估計這週可以用十小時', '125']);
+  e.setAi(() => ({ ok: true, json: { newsClusters: [], ungroupedNewsIds: ids, openingComment: '〔群友1〕先試。',
+    conversationTopics: [{ title: '〔群友2〕也測過', summary: '〔群友1〕跟〔群友2〕有不同結果。', talkingPoint: '〔群友99〕有同感嗎？', relatedNewsIds: [] }] } }));
+  const build = () => e.c.tryBuildWeeklyEditorialDigest_('group:a', items, query);
+  const first = build(); assert(first.includes('小甲先試。')); assert(first.includes('阿乙也測過'));
+  assert(first.includes('小甲跟阿乙')); assert(first.includes('一位群友有同感')); assert(!/〔群友\d|PRIVATE_|別房稱呼/.test(first));
+  const raw = [...e.cache].find(([key]) => key.startsWith('weekly_editorial:'))[1];
+  assert(raw.includes('〔群友1〕')); assert(!/小甲|阿乙|PRIVATE_NOTE/.test(raw));
+  assert(!/小甲|阿乙|PRIVATE_NOTE/.test(e.models[0][1]));
+  members.data[1][members.data[0].indexOf('Nickname')] = '新暱稱';
+  members.deleteRow(3); e.c.invalidateMemberMemoryCache_('group:a');
+  const cached = build(); assert(cached.includes('新暱稱跟一位群友')); assert.equal(e.models.length, 1);
+});
+
+check('v227 review weekly speaker display preserves product and team names in fresh and cached reports', () => {
+  const e = env(), { items, ids } = editorial(e, 2);
+  e.c.appendRowByHeaders_(e.c.ensureMemberMemorySheet_(), { ConversationId: 'group:a', UserId: 'alice', Nickname: '小甲' });
+  e.setAi((_task, prompt) => {
+    const alias = JSON.parse(prompt.split('\n').at(-1))[0].userAlias;
+    return { ok: true, json: { newsClusters: [{ title: 'HTC U11 評測', itemIds: ids }], ungroupedNewsIds: [],
+      openingComment: alias + '提到 HTC U11。', conversationTopics: [{ title: 'U23 亞洲盃',
+        summary: alias + '談 U23 亞洲盃。', talkingPoint: 'U20 球隊的賽況'.padEnd(97, '甲') + alias + '也想了解。', relatedNewsIds: [] }] } };
+  });
+  for (let i = 0; i < 2; i++) {
+    const report = e.c.tryBuildWeeklyEditorialDigest_('group:a', items, query);
+    for (const field of ['HTC U11 評測', '小甲提到 HTC U11', '小甲談 U23 亞洲盃', 'U20 球隊']) assert(report.includes(field), field);
+    assert(!report.includes('〔'), 'truncating model prose must not expose half a speaker marker');
+  }
+  assert.equal(e.models.length, 1);
+});
+
+check('v227 review pending cleanup controls use their own reply and clear only the requested room', () => {
+  const e = env();
+  const add = (scope, text) => e.c.createPendingReplyFromTask({ conversationId: scope }, text, 'news_url_failed');
+  add('group:a', 'FIRST_NOTICE'); add('group:b', 'OTHER_NOTICE');
+  const warning = v210Text(e, '#清空待回覆');
+  assert.match(warning, /#清空待回覆 確認/); assert(!warning.includes('FIRST_NOTICE'));
+  assert.equal(scopeRows(e, 'PendingReplies').length, 1);
+  add('group:a', 'SECOND_NOTICE');
+  const result = v210Text(e, '#清空待回覆 確認');
+  assert.match(result, /合計清理筆數：2/); assert(!result.includes('NOTICE'));
+  assert.equal(scopeRows(e, 'PendingReplies').length, 0); assert.equal(scopeRows(e, 'PendingReplies', 'group:b').length, 1);
+});
+
+check('v227 review delivery acknowledges only the matching pending ID in its own room', () => {
+  const e = env();
+  for (const room of ['b', 'a']) e.c.createPendingReplyFromTask({ taskId: 'same-id', conversationId: 'group:' + room },
+    'NOTICE_' + room, 'news_url_failed');
+  assert.match(v210Text(e, '收到'), /NOTICE_a/);
+  assert.equal(scopeRows(e, 'PendingReplies').length, 0);
+  assert.match(v210Text(e, '收到', 'b'), /NOTICE_b/);
+});
+
+check('v227 review actual intake failure modes survive legacy columns and stay out of chat context', () => {
+  for (const mixed of [false, true]) {
+    const e = env(), sheet = e.c.ensurePendingRepliesSheet_();
+    sheet.data[0].splice(10, 0, '');
+    v210Text(e, (mixed ? 'https://example.org/news ' : '') + 'https://x.com/example');
+    const mode = mixed ? 'news_url_unsupported' : 'news_url_intake_failed';
+    assert.equal(scopeRows(e, 'NewsUrlQueue').length, Number(mixed));
+    assert.equal(sheet.records()[0].ReplyMode, mode);
+    sheet.data[1][10] = mode; sheet.data[1][11] = '';
+    assert.equal(e.c.findPendingReply_(sheet, 'group:a').replyMode, mode);
+    assert(!e.c.isAmbientConversationText_('assistant', mode, '收件通知'));
+    assert.match(v210Text(e, '收到'), mixed ? /^部分網址未能自動收件/ : /^先前貼的新聞未能自動收件/);
+  }
+});
+
+check('v227 review an unreadable queue preserves its staged notice and lets the current command reply', () => {
+  const e = env(), work = queueWork(e);
+  work.sheet.data[1][work.sheet.data[0].indexOf('WorkPhase')] = 'failed';
+  e.c.createPendingReplyFromTask(work.task, '指定任務通知', 'news_url_failed');
+  work.sheet.failRead = true;
+  assert.match(v210Text(e, '#版本'), /v2\.2\.7/); assert.equal(scopeRows(e, 'PendingReplies').length, 1);
+  work.sheet.failRead = false;
+  assert.match(v210Text(e, '收到'), /指定任務通知/); assert.equal(scopeRows(e, 'PendingReplies').length, 0);
+  assert.equal(work.sheet.records()[0].Status, 'failed');
+});
+
+check('v227 review a recovery read failure cannot strand a healthy claim or starve another room', () => {
+  for (const healthyFirst of [true, false]) {
+    const e = env(), healthy = () => queueWork(e, { id: 'healthy', scope: 'group:b', status: 'pending' });
+    if (healthyFirst) healthy();
+    const stuck = queueWork(e);
+    const headers = stuck.sheet.data[0];
+    stuck.sheet.data.at(-1)[headers.indexOf('WorkPhase')] = 'failed';
+    const pending = e.c.ensurePendingRepliesSheet_();
+    e.c.createPendingReplyFromTask(stuck.task, '原通知', 'news_url_failed');
+    if (!healthyFirst) {
+      const second = queueWork(e, { id: 'second-stuck' });
+      second.sheet.data.at(-1)[headers.indexOf('WorkPhase')] = 'failed';
+      healthy();
+    }
+    e.setNow(e.now() + 16 * 60000); pending.failRead = true;
+    const calls = queueServices(e);
+    stuck.schedule(); stuck.schedule();
+    assert.equal(scopeRows(e, 'NewsInbox', 'group:b').length, 1); assert.equal(calls.ai, 1);
+    assert(!e.logs.join('\n').includes('PRIVATE_SHEET_FAILURE'));
+    pending.failRead = false; e.setNow(e.now() + 16 * 60000); stuck.schedule();
+    assert.equal(stuck.sheet.records().find(row => row.TaskId === stuck.task.taskId).Status, 'failed');
+    assert.equal(scopeRows(e, 'PendingReplies').filter(row => row.PendingId === 'queue_notice_task-a').length, 1);
+  }
+});
+
+check('v227 a weekly command delivers only its own result and the next message still receives the failure', () => {
+  const e = env();
+  e.c.createPendingReplyFromTask({ conversationId: 'group:a' }, '這篇收件失敗', 'news_url_failed');
+  let weekly = 0;
+  e.c.handleWeeklyNewsDigest_ = () => { weekly++; return '本週群組話題'; };
+  v210Text(e, '#本週新聞 精簡');
+  assert.equal(weekly, 1); assert.equal(scopeRows(e, 'PendingReplies').length, 1);
+  const lineTexts = () => e.fetches.filter(call => call.url.includes('/message/reply'))
+    .map(call => JSON.parse(call.options.payload).messages[0].text);
+  assert.deepEqual(lineTexts(), ['本週群組話題']);
+  v210Text(e, '收到'); assert.equal(lineTexts().length, 2); assert.match(lineTexts()[1], /先前貼的新聞未能自動收件/);
+  assert.equal(scopeRows(e, 'PendingReplies').length, 0);
+});
+
+check('v227 pending mode follows real headers and reads known misplaced legacy modes only', () => {
+  const e = env(), sheet = e.c.ensurePendingRepliesSheet_();
+  sheet.data[0].splice(10, 0, '');
+  e.c.createPendingReplyFromTask({ conversationId: 'group:a' }, '收件通知', 'news_url_failed');
+  assert.equal(sheet.data[1][10], ''); assert.equal(sheet.data[1][11], 'news_url_failed');
+  sheet.data[1][10] = 'news_url_failed'; sheet.data[1][11] = '';
+  assert.equal(e.c.findPendingReply_(sheet, 'group:a').replyMode, 'news_url_failed');
+  sheet.data[0][10] = 'Extra'; assert.equal(e.c.findPendingReply_(sheet, 'group:a').replyMode, '');
+  assert(!e.c.isAmbientConversationText_('assistant', 'news_url_failed', '收件失敗'));
+  assert(e.c.isAmbientConversationText_('assistant', 'news_url_comment', '這是群組裡的一則點評'));
+});
+
+check('v227 recovery fences the old worker, respects the active lease and does not replay legacy work', () => {
+  const e = env(), work = queueWork(e), old = queueWork(e, { id: 'old-worker', scope: 'group:b' });
+  work.sheet.data[1][work.sheet.data[0].indexOf('WorkPhase')] = 'running';
+  const calls = queueServices(e, { onRead: () => assert.equal(work.run().status, 'cancelled') });
+  e.setNow(e.now() + 15 * 60000 - 1); work.schedule(); assert.equal(calls.readers, 0);
+  e.setNow(e.now() + 1); work.schedule(); work.schedule();
+  assert.equal(work.sheet.records()[0].Status, 'done'); assert.equal(work.sheet.records()[0].RetryCount, 1);
+  assert.equal(old.sheet.records()[1].LastErrorType, 'queue_reconcile_required');
+  assert.equal(scopeRows(e, 'NewsInbox').length, 1); assert.equal(calls.ai, 1);
+  assert.equal(work.run().status, 'cancelled'); assert.equal(old.run().status, 'cancelled');
+});
+
+check('v227 repeating interrupted claims stop at the retry limit and preserve adjacent rooms', () => {
+  const e = env(), work = queueWork(e, { retryCount: 2 });
+  const other = queueWork(e, { id: 'active', scope: 'group:b' });
+  const headers = work.sheet.data[0];
+  work.sheet.data[1][headers.indexOf('WorkPhase')] = 'running';
+  e.setNow(e.now() + 16 * 60000);
+  other.sheet.data[2][headers.indexOf('StartedAt')] = new e.c.Date(e.now());
+  const calls = queueServices(e); work.schedule(); work.schedule();
+  const [failed, active] = work.sheet.records();
+  assert.equal(failed.Status, 'failed'); assert.equal(failed.LastErrorType, 'queue_lease_exhausted'); assert.equal(failed.RetryCount, 3);
+  assert.equal(active.Status, 'processing'); assert.equal(calls.readers, 0);
+  assert.equal(scopeRows(e, 'PendingReplies').length, 1); assert.match(scopeRows(e, 'PendingReplies')[0].ReplyText, /多次處理中斷/);
+});
+
+check('v227 interrupted news and failure commits reconcile by task ID before another Reader or AI call', () => {
+  for (const outcome of ['success', 'failed']) for (const afterOutput of [false, true]) {
+    const e = env(), work = queueWork(e, { status: 'pending' }), calls = queueServices(e, { outcome });
+    const terminal = outcome === 'success' ? 'done' : 'failed';
+    const destination = outcome === 'success' ? 'NewsInbox' : 'PendingReplies';
+    let crashed = false;
+    e.setFlush(() => {
+      if (!crashed && work.sheet.records()[0].WorkPhase === terminal &&
+          (scopeRows(e, destination).length > 0) === afterOutput) { crashed = true; throw Error('interrupt'); }
+    });
+    work.schedule(); assert(crashed); assert.equal(work.sheet.records()[0].Status, 'processing');
+    e.setFlush(null); e.setNow(e.now() + 16 * 60000); work.schedule(); work.schedule();
+    assert.equal(work.sheet.records()[0].Status, terminal);
+    assert.equal(scopeRows(e, destination).length, 1);
+    assert.equal(calls.readers, outcome === 'success' && !afterOutput ? 2 : 1);
+  }
+});
+
+check('v227 delivered or cleared staged failures stay acknowledged when the background worker returns', () => {
+  for (const action of ['deliver', 'clear']) {
+    const e = env(), work = queueWork(e), calls = queueServices(e, { outcome: 'failed' });
+    e.setFlush(() => { if (scopeRows(e, 'PendingReplies').length) throw Error('interrupt'); });
+    work.run(); e.setFlush(null); assert.equal(work.sheet.records()[0].Status, 'processing');
+    if (action === 'deliver') e.c.deliverPendingReply_('group:a', 'test-only-reply-token');
+    else e.c.performDataCleanup_('pending_replies', 'group:a');
+    assert.equal(work.sheet.records()[0].Status, 'failed');
+    e.setNow(e.now() + 16 * 60000); work.schedule();
+    assert.equal(scopeRows(e, 'PendingReplies').length, 0); assert.equal(calls.readers, 1);
+  }
+});
+
+check('v227 failed reader attempts retain independent stage codes and HTTP statuses without raw content', () => {
+  const e = env(), work = queueWork(e);
+  e.c.fetchReadablePageWithJina_ = () => ({ ok: false, errorType: 'reader_empty_content', retryable: false, httpStatus: 200, error: 'PRIVATE_BODY' });
+  e.c.fetchAndExtractWebPageLegacy_ = () => ({ ok: false, errorType: 'raw_html_fetch_failed', retryable: false, httpStatus: 301, error: 'PRIVATE_LOCATION' });
+  assert.equal(work.run().status, 'committed');
+  const row = work.sheet.records()[0]; assert.equal(row.LastErrorType, 'jina_and_legacy_failed');
+  for (const text of [row.LastErrorText, scopeRows(e, 'PendingReplies')[0].ReplyText, e.logs.join(' ')]) {
+    assert.match(text, /jina=reader_empty_content\/HTTP200/); assert.match(text, /legacy_fetch=raw_html_fetch_failed\/HTTP301/);
+    assert(!text.includes('PRIVATE_'));
+  }
+});
+
+check('v227 news schema, weak classification and HTML extraction failures identify their stages', () => {
+  for (const stage of ['news_analysis', 'weak_classification', 'html_extraction']) {
+    const e = env(), work = queueWork(e, { retryCount: 2 });
+    if (stage === 'html_extraction') {
+      e.c.fetchReadablePageWithJina_ = () => ({ ok: false, errorType: 'jina_fetch_failed', httpStatus: 500 });
+      e.c.fetchAndExtractWebPageLegacy_ = () => ({ ok: false, errorType: 'ai_validation_error', statusCode: 200, httpStatus: 0, error: 'PRIVATE_OUTPUT' });
+    } else {
+      queueServices(e);
+      if (stage === 'news_analysis') e.c.analyzeNewsUrlWithAi_ = () => e.c.validateNewsAnalysisContract_({ title: 'PRIVATE_TITLE' });
+      else e.c.isWeakAutoNewsClassification_ = () => true;
+    }
+    work.run(); const row = work.sheet.records()[0]; assert.equal(row.Status, 'failed'); assert(row.LastErrorText.includes(stage));
+    if (stage === 'news_analysis') assert(row.LastErrorText.includes('outline'));
+    if (stage === 'html_extraction') assert(row.LastErrorText.includes('legacy_fetch=ok/HTTP200；html_extraction=ai_validation_error'));
+    assert(!row.LastErrorText.includes('PRIVATE_')); assert(!e.logs.join(' ').includes('PRIVATE_'));
+  }
+});
+
+check('v227 Gemini schema failures report only trusted field names through the actual service and Queue', () => {
+  const e = env(), work = queueWork(e, { retryCount: 2 }); e.restoreAi();
+  e.c.fetchAndExtractWebPageByReaderLayer_ = () => ({ ok: true, mainText: '文章正文' });
+  e.c.UrlFetchApp.fetch = () => geminiReply(JSON.stringify({ title: 123, brief: 'PRIVATE_VALUE', PRIVATE_FIELD: 'extra' }));
+  work.run(); const row = work.sheet.records()[0]; assert.equal(row.LastErrorType, 'ai_validation_error');
+  const diagnostic = row.LastErrorText; assert(diagnostic.includes('news_analysis')); assert(diagnostic.includes('title'));
+  assert(diagnostic.includes('outline')); assert(!diagnostic.includes('brief')); assert(!diagnostic.includes('PRIVATE'));
+  assert(!e.logs.join(' ').includes('PRIVATE'));
 });
 
 process.stdout.write('OK ' + checks + ' news workflow checks; no live GAS/LINE/Sheets/API calls.\n');

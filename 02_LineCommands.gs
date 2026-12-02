@@ -90,7 +90,38 @@ function isExplicitWebSearchRequest_(text) {
 
 function isLineSearchSubjectMissing_(target) {
   const subject = target.replace(LINE_SEARCH_REFERENCE_PATTERN, '').trim();
+  // 「這件事的最新進度」只有指代與修飾語；保留「某產品的最新進度」的實體名稱。
+  if (subject !== target.trim() && /^(?:的)?(?:最新|近期|目前)?(?:進度|進展|後續|消息|資訊|狀況)(?:如何|怎麼樣|呢|嗎)?$/.test(subject)) return true;
   return /^(?:一下|的(?:事(?:情)?)?|相關|有關|更多|詳細|資料|資訊|消息|新聞|內容|來源|(?:有沒有|是否有|有|沒有)(?:後續|進展|進度|更新)|後續(?:如何|怎麼樣)|(?:是)?怎麼回事|好嗎|嗎|吧|啦|喔|就好|可以嗎|謝謝|拜託|\s)*$/.test(subject);
+}
+
+function isLineSearchCancellation_(text) {
+  return /^(?:算了|取消(?:這次)?(?:搜尋|查詢)?|(?:先)?(?:不用|不必|不需要|不要|別)\s*(?:再)?(?:上網)?(?:搜尋|查詢|查)?(?:了)?)[，,。！!\s]*(?:謝謝[。！!\s]*)?$/.test(text);
+}
+
+// 補問只認句首稱呼。原生 @ 的位置以 LINE 未 trim 的原文計算，點到其他人就不接手。
+function getLineSearchFollowUpText_(message) {
+  const text = message.text;
+  if (!message.mention) return stripLineBotAddress_(text);
+  const targets = message.mention.mentionees;
+  if (!Array.isArray(targets) || targets.length !== 1) return '';
+  const target = targets[0];
+  if (!target || target.isSelf !== true || !Number.isInteger(target.index) || target.index < 0 ||
+      !Number.isInteger(target.length) || target.length <= 0 || target.index + target.length > text.length ||
+      text.slice(0, target.index).trim()) return '';
+  return text.slice(target.index + target.length).replace(/^[，,、：:\s]+/, '').trim();
+}
+
+function isLineBareSearchSubject_(text) {
+  if (!text || text.length > 240) return false;
+  text = text.replace(/[。！？!?]+$/, '').trimEnd();
+  if (isLineChatClosingNoise_(text) || isLineSearchSubjectMissing_(text) ||
+      LINE_WEB_SEARCH_OPTOUT_PATTERN.test(text) || isLineSearchCancellation_(text) ||
+      /(?:不用|不必|不需要|不要|別)\s*(?:(?:先|再|幫我|去|上網)\s*)*(?:查|找|搜)/.test(text) ||
+      /^(?:help|reset|版本(?:紀錄)?)$/i.test(text) ||
+      /^(?:謝啦|謝謝|感謝|不用|不要|先不要|沒事|沒關係|晚點|等一下|算了|哈哈|我[們的今先要覺去在想剛等跟也住]|你|幫我|請|以後叫我|叫我|記住\s*我|忘了我|小浣|MEGA浣|[\/#@＠!！＃])|[\r\n，,。！？；;]/i.test(text) ||
+      getAiInternalResearchKinds_(text).length || hasWeeklyNoteAction_(text)) return false;
+  return /[\p{L}\p{N}]/u.test(text);
 }
 
 function lineSearchNeedsSubject_(targets, text, quote) {

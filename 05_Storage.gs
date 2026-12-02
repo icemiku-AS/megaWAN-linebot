@@ -174,6 +174,7 @@ function findCurrentQueueTask_(data, task) {
   const row = data.rows[index];
   if (getRowValueByHeader_(row, data.headers, 'ConversationId') !== task.conversationId ||
       getRowValueByHeader_(row, data.headers, 'Status') !== 'processing' ||
+      ['done', 'failed', 'pending'].includes(getRowValueByHeader_(row, data.headers, 'WorkPhase')) ||
       new Date(getRowValueByHeader_(row, data.headers, 'StartedAt')).getTime() !== task.startedAtMs) return null;
   return { sheet: data.sheet, headers: data.headers, rowNumber: index + 2 };
 }
@@ -187,15 +188,18 @@ function withQueueTaskResult_(sheetName, task, updates, writeOutputs) {
       if (!current) return { status: 'cancelled' };
       if (!updates) return { status: 'ready' };
       const fields = Object.keys(updates);
-      if (!['done', 'failed', 'pending'].includes(updates.Status) ||
+      if (!current.headers.WorkPhase || !['done', 'failed', 'pending'].includes(updates.Status) ||
           fields.some(function(name) { return !current.headers[name]; })) {
         throw createAiValidationError_('Queue result headers or status are invalid.', false);
       }
       try {
-        if (writeOutputs) writeOutputs();
         fields.filter(function(name) { return name !== 'Status'; }).forEach(function(name) {
           setCellByHeader_(current.sheet, current.rowNumber, current.headers, name, updates[name]);
         });
+        // 先落盤結果欄及提交意圖，下一輪才有依據核對跨表輸出或補交待回覆。
+        setCellByHeader_(current.sheet, current.rowNumber, current.headers, 'WorkPhase', updates.Status);
+        SpreadsheetApp.flush();
+        if (writeOutputs) writeOutputs();
         SpreadsheetApp.flush();
         setCellByHeader_(current.sheet, current.rowNumber, current.headers, 'Status', updates.Status);
         return { status: 'committed' };
@@ -318,22 +322,16 @@ function ensurePendingRepliesSheet_() {
 function createPendingReplyFromTask(taskRowData, replyText, replyMode) {
   const sheet = ensurePendingRepliesSheet_();
 
-  const pendingId = createSimpleId('pending');
+  const pendingId = taskRowData.taskId ? 'queue_notice_' + taskRowData.taskId : createSimpleId('pending');
   const now = new Date();
 
-  sheet.appendRow([
-    pendingId,
-    now,
-    taskRowData.conversationId || '',
-    taskRowData.sourceType || '',
-    taskRowData.userId || '',
-    taskRowData.groupId || '',
-    taskRowData.roomId || '',
-    truncateForSheet(replyText || ''),
-    'pending',
-    '',
-    replyMode || taskRowData.taskType || ''
-  ]);
+  appendRowByHeaders_(sheet, {
+    PendingId: pendingId, CreatedAt: now, ConversationId: taskRowData.conversationId || '',
+    SourceType: taskRowData.sourceType || '', UserId: taskRowData.userId || '',
+    GroupId: taskRowData.groupId || '', RoomId: taskRowData.roomId || '',
+    ReplyText: truncateForSheet(replyText || ''), Status: 'pending', DeliveredAt: '',
+    ReplyMode: replyMode || taskRowData.taskType || ''
+  });
 
   return pendingId;
 }
@@ -355,14 +353,23 @@ function deliverPendingReply_(conversationId, replyToken, buildDeliveryText, rec
     const sheet = ensurePendingRepliesSheet_();
     const pendingReply = findPendingReply_(sheet, conversationId);
     if (!pendingReply) return null;
+    if (pendingReply.pendingId.startsWith('queue_notice_')) {
+      try {
+        finishStagedNewsFailures_(conversationId, pendingReply.pendingId.slice('queue_notice_'.length));
+      } catch (ignore) {
+        // 無法結清時保留通知，下次再交付；本次 reply token 留給目前的要求。
+        console.warn('PENDING_NEWS_RECONCILE_DEFERRED');
+        return null;
+      }
+    }
 
     const deliveryText = typeof buildDeliveryText === 'function'
       ? buildDeliveryText(pendingReply)
-      : getBotTextPendingDelivery_(pendingReply.text, false);
+      : getBotTextPendingDelivery_(pendingReply.text, false, pendingReply.replyMode);
 
     replyToLine(replyToken, deliveryText, true, '', receipt);
     // 只有 Reply API 確認 2xx 才 consume；刪除失敗會保留 row，符合 at-least-not-lost。
-    deletePendingReplyById_(sheet, pendingReply.pendingId);
+    deletePendingReplyById_(sheet, pendingReply.pendingId, conversationId);
     SpreadsheetApp.flush();
 
     return {
@@ -389,16 +396,16 @@ function findPendingReply_(sheet, conversationId) {
     const row = values[i];
 
     const rowConversationId = getRowValueByHeader_(row, headerMap, 'ConversationId');
-    const pendingId = getRowValueByHeader_(row, headerMap, 'PendingId');
     const replyText = getRowValueByHeader_(row, headerMap, 'ReplyText');
     const status = getRowValueByHeader_(row, headerMap, 'Status');
-    const replyMode = getRowValueByHeader_(row, headerMap, 'ReplyMode');
-
     if (rowConversationId === conversationId && status === 'pending' && replyText) {
+      // 舊表可能 K 無標題、L 才是 ReplyMode；只認得已知的舊收件通知。
+      const legacyMode = !Object.values(headerMap).includes(11) &&
+        (isNewsUrlFailureReplyMode_(row[10]) || row[10] === 'news_url_intake') ? row[10] : '';
       return {
-        pendingId: String(pendingId || ''),
+        pendingId: String(getRowValueByHeader_(row, headerMap, 'PendingId') || ''),
         text: String(replyText || ''),
-        replyMode: String(replyMode || '')
+        replyMode: String(getRowValueByHeader_(row, headerMap, 'ReplyMode') || legacyMode)
       };
     }
   }
@@ -406,14 +413,16 @@ function findPendingReply_(sheet, conversationId) {
   return null;
 }
 
-function deletePendingReplyById_(sheet, pendingId) {
+function deletePendingReplyById_(sheet, pendingId, conversationId) {
   const headerMap = getHeaderMap_(sheet);
   const lastRow = sheet.getLastRow();
   if (!pendingId || lastRow <= 1) throw new Error('Pending Reply acknowledge failed.');
 
   const values = sheet.getRange(2, 1, lastRow - 1, sheet.getLastColumn()).getValues();
   for (let i = 0; i < values.length; i++) {
-    if (String(getRowValueByHeader_(values[i], headerMap, 'PendingId') || '') === pendingId) {
+    if (getRowValueByHeader_(values[i], headerMap, 'ConversationId') === conversationId &&
+        getRowValueByHeader_(values[i], headerMap, 'Status') === 'pending' &&
+        String(getRowValueByHeader_(values[i], headerMap, 'PendingId') || '') === pendingId) {
       sheet.deleteRow(i + 2);
       return;
     }
@@ -637,7 +646,8 @@ function readAmbientConversationRows_(conversationId) {
 
 function isAmbientConversationText_(role, mode, text) {
   if (!text) return false;
-  if (role === 'assistant') return !/^(?:help|version(?:_history)?|reset|cleanup_.*|weekly_news|archive_weekly_news|news_status_report|pending_reply_delivery|member_memory|.*_error)$/.test(mode);
+  if (role === 'assistant') return !isNewsUrlFailureReplyMode_(mode) &&
+    !/^(?:help|version(?:_history)?|reset|cleanup_.*|weekly_news|archive_weekly_news|news_status_report|pending_reply_delivery|news_url_intake|web_search_cancel|member_memory|.*_error)$/.test(mode);
   if (role !== 'user' || mode === 'image_input' || mode === 'image_semantic') return false;
   const command = text.replace(/^#小浣\s*/, '');
   return (mode === 'assistant_command' || !/_command$/.test(mode)) &&

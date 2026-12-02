@@ -5,6 +5,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 const crypto = require('node:crypto');
 const root = path.resolve(__dirname, '..');
+const v227Version = 'v2.2.7';
 const v226Version = 'v2.2.6 Group Search & Quote Edition';
 const v225Version = 'v2.2.5 Group Chat Reply Handoff Edition';
 const v224Version = 'v2.2.4 Trailblazer Banter, News Commentary & Deeper Context Edition';
@@ -382,9 +383,10 @@ check('private quoted image accepts natural text and never guesses without quote
   const callCount = calls.length;
   context.handleLineEvent(event('text', 'user', { text: '#小浣 版本', quotedMessageId: '12345' }), now);
   assert.equal(calls.length, callCount, 'fixed command keeps priority over natural quote probing');
-  assert(replies.at(-1).text.includes(v226Version));
-  assert(replies.at(-1).text.includes('2026-12-01'));
+  assert(replies.at(-1).text.includes(v227Version));
+  assert(replies.at(-1).text.includes('2026-12-02'));
   const history = context.getBotVersionHistoryText_();
+  assert(history.includes(v227Version) && history.indexOf(v227Version) < history.indexOf(v226Version));
   assert(history.indexOf(v226Version) >= 0 && history.indexOf(v226Version) < history.indexOf(v225Version));
   assert(history.includes(v225Version));
   assert(history.includes(v224Version));
@@ -394,9 +396,8 @@ check('private quoted image accepts natural text and never guesses without quote
   assert(history.includes('v2.1.1 Context, Persona & Natural Wake-up Edition'));
   assert(!history.includes('v2.0.0 Gemini Architecture Edition'));
   assert(!history.includes('v1.17.0 Weekly News Archive Edition'));
-  assert(history.indexOf('v2.1.0 Context, Persona & Natural Wake-up Edition') >= 0);
+  assert(!history.includes('v2.1.0 Context, Persona & Natural Wake-up Edition'));
   assert(history.indexOf('v2.2.3 Heartflow, Member Memory & Daily Life Edition') < history.indexOf('v2.1.1 Context, Persona & Natural Wake-up Edition'));
-  assert(history.indexOf('v2.1.1 Context, Persona & Natural Wake-up Edition') < history.indexOf('v2.1.0 Context, Persona & Natural Wake-up Edition'));
 });
 check('non-image quote falls back to ordinary private chat', () => {
   fetchImpl = url => url.includes('api-data.line.me') ? response(404, 'not retrievable') : geminiCompletion('一般文字回答');
@@ -885,7 +886,7 @@ function headerSheet(headers) {
 
 function queueTaskSheet(task) {
   return readOnlySheet([{ TaskId: task.taskId, ConversationId: task.conversationId, Status: 'processing',
-    StartedAt: new Date(task.startedAtMs), UpdatedAt: '', FinishedAt: '', ResultText: '', ErrorText: '',
+    StartedAt: new Date(task.startedAtMs), UpdatedAt: '', FinishedAt: '', WorkPhase: 'running', ResultText: '', ErrorText: '',
     RetryCount: task.retryCount || 0, LastErrorType: '', LastErrorText: '', NextRunAt: '' }]);
 }
 
@@ -1347,7 +1348,7 @@ check('synchronous and queued news persist the same analysis in reordered column
 check('NewsUrlQueue retains permanent failure, retry backoff and retry exhaustion', () => {
   for (const [status, retryCount, shouldRetry] of [[404, 0, false], [408, 0, true], [429, 1, true], [503, 2, false], [0, 0, true]]) {
     const task = { taskId: 'task', startedAtMs: now, conversationId: 'group:a', url: 'https://example.org', retryCount };
-    const queue = queueTaskSheet(task), pendingSheet = headerSheet([]), changes = {};
+    const queue = queueTaskSheet(task), pendingSheet = headerSheet(['PendingId', 'CreatedAt', 'ConversationId', 'SourceType', 'UserId', 'GroupId', 'RoomId', 'ReplyText', 'Status', 'DeliveredAt', 'ReplyMode']), changes = {};
     withStubs({ getSpreadsheet_: () => ({ getSheetByName: () => queue }), ensurePendingRepliesSheet_: () => pendingSheet,
       fetchAndExtractWebPageByReaderLayer_: () => ({ ok: false, httpStatus: status, statusCode: 200, retryable: true, errorType: 'reader_error', error: 'read failed' }),
       setCellByHeader_: (_sheet, _row, _map, field, fieldValue) => { changes[field] = fieldValue; }
@@ -3502,13 +3503,12 @@ check('v1161 review news memory bridge keeps evidence and output contract withou
   });
 });
 check('version documents preserve refs and the inherited real Sheet ID gate', () => {
-  const upgradeFiles = ['01_Main.gs', '02_LineCommands.gs', '03_ResponseTexts.gs', '07_LineImages.gs', '08_ChatWake.gs',
-    '10_AiService.gs', '14_AiTools.gs', '37_WeeklyNotes.gs'];
+  const upgradeFiles = ['01_Main.gs', '02_LineCommands.gs', '03_ResponseTexts.gs', '05_Storage.gs', '08_ChatWake.gs', '10_AiService.gs', '20_ReaderLayer.gs', '21_WebReader.gs', '30_NewsInbox.gs', '35_WeeklyEditorialDigest.gs', '50_DataCleanup.gs'];
   for (const file of ['README.md', 'CURRENT_VERSION.md']) {
     const doc = fs.readFileSync(path.join(root, file), 'utf8');
     assert(!/尚未(?:提交|推送|合併)|未合併至 main/.test(doc), file);
-    assert(doc.includes('hotfix/v226-group-search')); assert(doc.includes('e41a06d'));
-    assert(doc.includes(v226Version)); assert(doc.includes('2026-12-01'));
+    assert(doc.includes('codex/v227-weekly-search-queue')); assert(doc.includes('5f3782b'));
+    assert(doc.includes(v227Version)); assert(doc.includes('2026-12-02'));
     const updateLine = doc.split(/\r?\n/).find(line => line.trimStart().startsWith('- 更新 `01_Main.gs`'));
     assert(updateLine, file);
     assert.deepEqual([...updateLine.matchAll(/`([^`]+\.gs)`/g)].map(match => match[1]), upgradeFiles, file);
@@ -3666,7 +3666,7 @@ checkDeepSeek('v1162 Reader and background notifications keep safe codes without
     assert(!/PRIVATE|擋爬蟲|需要登入/.test(text));
   }
   const task = { taskId: 'task', startedAtMs: now, conversationId: 'user:test', url: 'https://example.org/news' };
-  const queue = queueTaskSheet(task), pendingSheet = headerSheet([]);
+  const queue = queueTaskSheet(task), pendingSheet = headerSheet(['PendingId', 'CreatedAt', 'ConversationId', 'SourceType', 'UserId', 'GroupId', 'RoomId', 'ReplyText', 'Status', 'DeliveredAt', 'ReplyMode']);
   const typed = Object.assign(Error('PRIVATE_BODY'), { errorType: 'ai_configuration_error',
     errorReason: 'missing_deepseek_api_key', retryable: false });
   withStubs({ getSpreadsheet_: () => ({ getSheetByName: () => queue }), ensurePendingRepliesSheet_: () => pendingSheet,
@@ -4770,6 +4770,107 @@ check('v226 search clarification survives eight other replies, stays scoped, and
   });
 });
 
+check('v227 unresolved latest-progress references ask before Search; named topics or readable quotes search', () => {
+  for (const question of ['小浣查一下這件事有沒有後續', '小浣查一下這件事的最新進度', '小浣查一下這個的最新消息']) {
+    reset(); dispatchWake(wakeEvent(question));
+    assert.equal(calls.length, 0); assert.match(replies.at(-1).text, /哪個主題/);
+  }
+  const quote = quoteRecord('987777', 'author', 'Notebook API 公告');
+  for (const [question, quotedMessageId] of [['小浣查一下 Gemini Notebook API 的最新進度'], ['小浣查一下這件事的最新進度', quote.MessageId]]) {
+    reset(); fetchImpl = () => groundedGemini('查到了');
+    withStubs({ getSpreadsheet_: () => ({ getSheetByName: () => readOnlySheet([quote]) }) }, () => {
+      dispatchWake(wakeEvent(question, { quotedMessageId }));
+      assert.deepEqual(keyReads, ['GEMINI_SEARCH_API_KEY']); assert.equal(calls.length, 1);
+    });
+  }
+});
+
+check('v227 bare clarification uses only the same author and room once, including at the 90-second boundary', () => {
+  for (const [subject, opts, delay, shouldSearch] of [
+    ['Gemini Notebook API', {}, 5000, true], ['台灣高鐵票價', {}, 90000, true], ['C#', {}, 5000, true],
+    ['Gemini Notebook API', { quotedMessageId: '740001' }, 5000, true],
+    ['Gemini Notebook API', { user: 'other' }, 1000, false], ['Gemini Notebook API', { room: 'other' }, 1000, false],
+    ['Gemini Notebook API', {}, 90001, false], ['謝謝', {}, 1000, false], ['好', {}, 1000, false],
+    ['/help', {}, 1000, false], ['#版本', {}, 1000, false], ['不用上網，查一下 API', {}, 1000, false],
+    ['這個先別查', {}, 1000, false]
+  ]) {
+    reset(); let sent = 0;
+    withStubs({ replyToLine: transportReply }, () => {
+      fetchImpl = url => url.includes('/message/reply') ? response(200, { sentMessages: [{ id: String(740000 + ++sent) }] })
+        : isGateFetch(url) ? geminiCompletion(wakeDecision('ignore')) : groundedGemini('主題已查');
+      dispatchWake(wakeEvent('小浣查一下這件事的最新進度')); now += delay;
+      dispatchWake(wakeEvent(subject, opts));
+      assert.equal(keyReads.filter(key => key === 'GEMINI_SEARCH_API_KEY').length, Number(shouldSearch), subject);
+      if (shouldSearch) {
+        now++; dispatchWake(wakeEvent(subject));
+        assert.equal(keyReads.filter(key => key === 'GEMINI_SEARCH_API_KEY').length, 1);
+      }
+    });
+  }
+});
+
+check('v227 cancelling a clarification stops the next bare keyword from starting a search', () => {
+  for (const stop of ['取消', '取消查詢', '算了', '不要查', '不用搜尋了', '先不用再查了，謝謝', '不用查了，謝謝']) {
+    reset(); fetchImpl = url => isGateFetch(url) ? geminiCompletion(wakeDecision('ignore')) : groundedGemini('測試');
+    dispatchWake(wakeEvent('小浣查一下這件事')); now += 1000;
+    const key = context.getLineChatStateKey_('group:group1');
+    assert(context.hasRecentLineSearchClarification_(context.readLineChatState_(key), 'user1', now));
+    dispatchWake(wakeEvent(stop)); now += 1000; dispatchWake(wakeEvent('Gemini Notebook API'));
+    assert(!context.hasRecentLineSearchClarification_(context.readLineChatState_(key), 'user1', now));
+    assert(!keyReads.includes('GEMINI_SEARCH_API_KEY'));
+  }
+});
+
+check('v227 review same-author addressed keywords use Search while commands and other mentions keep their routes', () => {
+  for (const [words, mention, paid] of [
+    ['#小浣 Gemini Notebook API', undefined, true], ['小浣，台灣高鐵票價', undefined, true],
+    [' @小幫手 Gemini Notebook API', { mentionees: [{ index: 1, length: 4, isSelf: true }] }, true],
+    ['@小幫手 @阿明 Gemini', { mentionees: [{ index: 0, length: 4, isSelf: true }, { index: 5, length: 3, isSelf: false }] }, false],
+    ['#小浣 版本', undefined, false], ['#小浣 reset', undefined, false]
+  ]) {
+    reset(); fetchImpl = url => isGateFetch(url) ? geminiCompletion(wakeDecision('ignore')) : groundedGemini('已查');
+    dispatchWake(wakeEvent('小浣幫我查這件事')); now += 1000;
+    dispatchWake(wakeEvent(words, { mention }));
+    assert.equal(keyReads.includes('GEMINI_SEARCH_API_KEY'), paid, words);
+  }
+});
+
+check('v227 review personal notes and conversational replies do not become paid keyword searches', () => {
+  for (const words of ['記住我不吃香菜', '記住 我的電話', '明天我請假，不用等我', '我住在台北']) {
+    reset(); fetchImpl = url => isGateFetch(url) ? geminiCompletion(wakeDecision('ignore')) : groundedGemini('測試');
+    dispatchWake(wakeEvent('小浣查一下這件事')); now += 1000;
+    dispatchWake(wakeEvent(words)); assert(!keyReads.includes('GEMINI_SEARCH_API_KEY'), words);
+  }
+});
+
+check('v227 review cancellation under a busy lock reports retry and addressed cancellation uses zero AI', () => {
+  dispatchWake(wakeEvent('小浣查一下這件事')); now += 1000;
+  withStubs({ withDataMutationLock_: () => ({ status: 'busy' }) }, () => dispatchWake(wakeEvent('取消搜尋')));
+  assert.match(replies.at(-1).text, /取消.*(?:重試|再試|再說)/);
+  const key = context.getLineChatStateKey_('group:group1');
+  assert(context.hasRecentLineSearchClarification_(context.readLineChatState_(key), 'user1', now));
+  now++; dispatchWake(wakeEvent('#小浣 不用查了，謝謝'));
+  assert(!context.hasRecentLineSearchClarification_(context.readLineChatState_(key), 'user1', now));
+  assert.equal(calls.length, 0);
+});
+
+check('v227 review group follow-up verbs recheck cancellation and skip questions addressed to someone else', () => {
+  const key = context.getLineChatStateKey_('group:group1');
+  dispatchWake(wakeEvent('小浣查一下這件事')); now += 1000;
+  fetchImpl = url => isGateFetch(url) ? geminiCompletion(wakeDecision('ignore')) : groundedGemini('測試');
+  dispatchWake(wakeEvent('查一下 Gemini @阿明', { mention: { mentionees: [{ isSelf: false, index: 11, length: 3 }] } }));
+  assert(!keyReads.includes('GEMINI_SEARCH_API_KEY'));
+  const reserve = context.reserveLineAutoReply_;
+  withStubs({ reserveLineAutoReply_: (...args) => {
+    const at = context.readLineChatState_(key).searchClarifications.user1;
+    context.clearLineSearchClarification_(key, 'user1', at);
+    return reserve(...args);
+  } }, () => dispatchWake(wakeEvent('查一下 Gemini Notebook API')));
+  assert(!keyReads.includes('GEMINI_SEARCH_API_KEY'));
+  dispatchWake(wakeEvent('小浣查一下 Gemini Notebook API'));
+  assert.equal(keyReads.filter(key => key === 'GEMINI_SEARCH_API_KEY').length, 1);
+});
+
 check('v226 accepted oral Search reports missing grounding, quota, and local budget failures', () => {
   for (const [provider, code] of [[() => geminiCompletion(), 'SEARCH_NOT_EXECUTED'],
     [() => response(429, { error: { status: 'RESOURCE_EXHAUSTED' } }), 'QUOTA_UNKNOWN'],
@@ -5074,7 +5175,7 @@ check('v225 a third fragment releases the room and pauses only the original spea
   assert.equal(releasedLease, undefined);
   assert.equal(calls.length, 3, 'only the other speaker can start another gate call');
   assert.deepEqual(replies.map(reply => reply.token), [version.replyToken]);
-  assert(replies[0].text.includes(v226Version));
+  assert(replies[0].text.includes(v227Version));
   assert.deepEqual(wakeStatuses().map(status => status.outcome), [
     'skipped_reply_handoff_limit', 'gatekeeper_ignore', 'skipped_reply_handoff_limit', 'skipped_stale_reply', 'skipped_stale_reply'
   ]);

@@ -2,7 +2,7 @@
 
 住在群組裡的浣熊夥伴，陪群友聊天、看圖、查資料，也協助 Podcast「現正熱潮中」收集與整理每週新聞。使用 Google Apps Script、Google Sheets、LINE Messaging API 與 Gemini。
 
-目前版本為 **v2.2.6 Group Search & Quote Edition**（2026-12-01）。工作分支 `hotfix/v226-group-search`，基準為 `main` 的 `e41a06d`（v2.2.5）。實際 Git 狀態以 refs 為準，GAS production deployment 由維護者手動更新。 [模型配置與部署清單](CURRENT_VERSION.md)
+目前版本為 **v2.2.7**（2026-12-02）。工作分支 `codex/v227-weekly-search-queue`，基準為 `main` 的 `5f3782b`（v2.2.6）。實際 Git 狀態以 refs 為準，GAS production deployment 由維護者手動更新。 [模型配置與部署清單](CURRENT_VERSION.md)
 
 ## 現在能做什麼
 
@@ -25,7 +25,7 @@
 
 - `#小浣 幫我想五個標題` 是一般創作，無須聯網。
 - 「小浣查一下 Gemini Notebook API」或 `#小浣 查一下 Gemini Notebook API` 會啟用 Google 搜尋，完成後另附來源。
-- 引用一則訊息後說「小浣這件事幫我查一下」，小浣會根據可讀的引用文字或圖片搜尋。引用讀不到時，小浣會請你補主題。原提問者可在同一群組 90 秒內補一句「查一下」加主題。
+- 引用一則訊息後說「小浣這件事幫我查一下」，小浣會根據可讀的引用文字或圖片搜尋。引用讀不到時，小浣會請你補主題。原提問者可在同一群組 90 秒內回「Gemini Notebook API」、點名小浣再補關鍵字，或回「取消搜尋」。取消遇到資料鎖忙碌時，小浣會請你重試。
 - `#小浣 我們這週有沒有收過 Anthropic 的新聞？`
 - `#小浣 上週是不是聊過這件事？`
 - 「小浣，幫我整理這篇」後附網址，或用原生 `@小浣` 請它摘要，會走唯讀研究。直接貼新聞網址會走收件。
@@ -44,7 +44,7 @@
 
 搜尋或清理的授權取自當前訊息。`#reset` 清除短期記憶，切斷自動帶入的前文與續問視窗。`#清空紀錄 確認` 同時刪除目前聊天室的紀錄。仍保留且在查詢範圍內的文字可明示引用。
 
-任何文字訊息都可優先交付待回覆，包含群組普通文字與引用。普通網址仍可同時靜默收件。當次符合明示引用或網址研究時，交付會附未處理提醒，請在下一則訊息重問。
+`#本週新聞` 先回週報。輸入 `#清空待回覆` 會先看到影響範圍，輸入 `#清空待回覆 確認` 才清除本房通知。這些指令與搜尋補問的取消訊息優先取得當次回覆。其他文字可優先交付待回覆，包含群組普通文字與引用。普通網址仍可同時靜默收件。當次符合明示引用或網址研究時，交付會附未處理提醒，請在下一則訊息重問。
 
 ### 個人記憶與每日狀態
 
@@ -88,7 +88,7 @@
 
 入庫時間戳與寫入／flush、固定封存來源快照共用短鎖，避免截止時漏封存；AI 在鎖外執行，提交只在原 deadline 內等鎖，失敗保留安全狀態供補跑。清理在同一把外層鎖內讀列、刪列及 flush，包含未設定固定封存的聊天室；鎖忙只回報未完成。Pending Reply 仍在 LINE 成功後才刪除。
 
-新聞 Queue 領取與提交時重新核對任務、聊天室、狀態及開始時間。配額不足依 `NextRunAt` 延後。`#清空新聞 確認` 會一併清除本週手動註記，取消被刪任務的遲到結果。待回覆另用 `#清空待回覆` 清除。鎖持續忙碌或多表寫入中斷時，先核對 Queue、素材與待回覆再決定補處理。
+新聞 Queue 領取與提交時重新核對任務、聊天室、狀態及開始時間。配額不足依 `NextRunAt` 延後。`#清空新聞 確認` 會一併清除本週手動註記，取消被刪任務的遲到結果。待回覆另用 `#清空待回覆` 清除。逾 15 分鐘的處理依任務 ID 核對並恢復。舊任務若標為 `queue_reconcile_required`，請按聊天室、網址及時間核對後再補收。
 
 ### Help、版本與清理
 
@@ -132,16 +132,16 @@ Gemini 是唯一啟用的 AI 供應商。DeepSeek 保留為 dormant。多數模�
 
 Script Properties 沿用 `LINE_CHANNEL_ACCESS_TOKEN`、`SPREADSHEET_ID`。`GEMINI_API_KEY` 供一般任務，`GEMINI_SEARCH_API_KEY` 只在啟用 Google 搜尋時讀取。可分用免費與付費專案，或兩格同填已連結 Google AI Pro 抵免額的付費 Key。填同一 Key 時兩路共用該專案的配額與帳務。憑證值只放 Script Properties。 [Google AI Pro 抵免額說明](https://blog.google/innovation-and-ai/technology/developers-tools/google-cloud-credits-gdp-ai-studio/)
 
-1. 備份現行 GAS、試算表、Properties 和封存游標。已開啟固定封存時，在切換期間暫設 `autoEnabled=false`。從 v2.2.5 升級至 v2.2.6，同步以下 8 個既有 `.gs`。新環境或需要對齊較舊版本時，同步全部 26 個同版 `.gs`。Markdown 與測試留在 Git。
+1. 備份現行 GAS、試算表、Properties 和封存游標。已開啟固定封存時，在切換期間暫設 `autoEnabled=false`。從 v2.2.6 升級至 v2.2.7，同步以下 11 個既有 `.gs`。新環境或需要對齊較舊版本時，同步全部 26 個同版 `.gs`。Markdown 與測試留在 Git。
 
-   - 更新 `01_Main.gs`、`02_LineCommands.gs`、`03_ResponseTexts.gs`、`07_LineImages.gs`、`08_ChatWake.gs`、`10_AiService.gs`、`14_AiTools.gs`、`37_WeeklyNotes.gs`。
+   - 更新 `01_Main.gs`、`02_LineCommands.gs`、`03_ResponseTexts.gs`、`05_Storage.gs`、`08_ChatWake.gs`、`10_AiService.gs`、`20_ReaderLayer.gs`、`21_WebReader.gs`、`30_NewsInbox.gs`、`35_WeeklyEditorialDigest.gs`、`50_DataCleanup.gs`。
 
-2. 本次升級為 0 個新增檔案、0 個 Sheet migration、0 個新手動 Script Property。新專案用 `setupLogSheet()` 初始化。首次啟用固定封存依序用 `previewNewsArchiveSetup()` 與 `setupNewsArchiveStorage()`。
+2. 新聞排程會在 NewsUrlQueue 表尾自動補上 WorkPhase；無需手動搬移資料或新增 Script Property。新專案用 `setupLogSheet()` 初始化。首次啟用固定封存依序用 `previewNewsArchiveSetup()` 與 `setupNewsArchiveStorage()`。
 3. **先更新 Web App deployment**。在 GAS 建立版本並更新原部署，保留 URL。核對每分鐘一個 `processNewsUrlQueue`，需要時執行 `installNewsUrlQueueTrigger()`。
-4. **再驗證新版手動入口**。以 LINE `#版本` 核對 v2.2.6，再測口語搜尋、引用釐清與補主題。production smoke 要確認真實 `MessageId` 與 `QuotedMessageId` 回讀後仍是原字串。 [完整 LINE／GAS 驗收清單](CURRENT_VERSION.md#line--gas-上線驗收)
+4. **再驗證新版手動入口**。以 LINE `#版本` 核對 v2.2.7，再測口語搜尋、引用釐清與補主題。production smoke 要確認真實 `MessageId` 與 `QuotedMessageId` 回讀後仍是原字串。 [完整 LINE／GAS 驗收清單](CURRENT_VERSION.md#line--gas-上線驗收)
 5. **最後啟用自動封存**。恢復已驗收聊天室需要的 `autoEnabled=true` 設定，核對既有 `processScheduledNewsArchives`。首次安裝或需修正時執行 `installNewsArchiveTrigger()`。
 
-本機 `node tests/smoke.cjs` 通過 315 項，`node tests/news_workflows.cjs` 通過 162 項，合計 477 項。測試使用 GAS／LINE／Sheets／Gemini 模擬。 [專案修改規則](AGENTS.md) · [完整部署步驟](CURRENT_VERSION.md#gas-部署與實測)
+本機 `node tests/smoke.cjs` 通過 322 項，`node tests/news_workflows.cjs` 通過 178 項，合計 500 項。測試使用 GAS／LINE／Sheets／Gemini 模擬。 [專案修改規則](AGENTS.md) · [完整部署步驟](CURRENT_VERSION.md#gas-部署與實測)
 
 ## 版本沿革摘要
 
@@ -170,3 +170,4 @@ Script Properties 沿用 `LINE_CHANNEL_ACCESS_TOKEN`、`SPREADSHEET_ID`。`GEMIN
 | v2.2.4 | 群聊插話調整、新聞網址同步點評、擴充前文與開拓者式閒聊 |
 | v2.2.5 | 修正群組自然接話生成期間遇到同作者補話的交接 |
 | v2.2.6 | 修正群組口語搜尋、找不到引用時的釐清與內外查詢分流 |
+| v2.2.7 | 週報稱呼與優先回覆、搜尋補問、新聞收件恢復與診斷 |

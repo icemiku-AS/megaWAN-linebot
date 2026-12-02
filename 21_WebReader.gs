@@ -424,6 +424,7 @@ function fetchAndExtractWebPage(url, aiExecutionContext) {
       url: url,
       readerRoute: 'legacy_raw_html_ai',
       errorType: errorType || 'legacy_raw_html_extraction_error',
+      statusCode: rawPage.statusCode,
       errorReason: normalizeAiErrorReason_(error && error.errorReason),
       retryable: typeof (error && error.retryable) === 'boolean' ? error.retryable : true,
       httpStatus: Number(error && error.httpStatus || 0),

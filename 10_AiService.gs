@@ -635,6 +635,13 @@ function runAiMessagesTask(task, messages, options) {
         if (task === 'weekly_editorial_digest' && typeof parsed.openingComment !== 'string') delete parsed.openingComment;
         if (request.outputSchema && !validateAiSchemaValue_(parsed, request.outputSchema)) {
           result = buildAiFailureResponse_(config, 'ai_validation_error', 'Structured output failed schema validation.', result.httpStatus, isAiStructuredValidationRetryable_(task), result.elapsedMs, result.usage, result.finishReason);
+          if (task === 'news_analysis') {
+            // 只取本機 schema 的欄名；模型傳回的值與額外欄名不可寫入診斷。
+            result.invalidFields = request.outputSchema.required.filter(function(name) {
+              return !Object.prototype.hasOwnProperty.call(parsed, name) ||
+                !validateAiSchemaValue_(parsed[name], request.outputSchema.properties[name]);
+            });
+          }
         } else result.json = parsed;
       }
     }

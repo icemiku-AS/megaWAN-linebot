@@ -105,7 +105,7 @@ function fetchAndExtractWebPageByReaderLayer_(url, executionContext) {
   const combinedHttpStatus = hasLegacyAiError
     ? Number(legacyResult && legacyResult.httpStatus || 0)
     : resolveCombinedReaderFailureHttpStatus_(jinaResult, legacyResult, combinedRetryable);
-  return buildReaderLayerErrorResult_(
+  const failure = buildReaderLayerErrorResult_(
     safeUrl,
     legacyResult && legacyResult.readerRoute ? legacyResult.readerRoute : WEB_READER_ROUTE_LEGACY,
     hasLegacyAiError ? legacyResult.errorType : 'jina_and_legacy_failed',
@@ -120,6 +120,28 @@ function fetchAndExtractWebPageByReaderLayer_(url, executionContext) {
       ...getAiQuotaRetryHint_(legacyResult)
     }
   );
+  // 記各次讀取的固定碼，不保留 Location、正文、模型輸出或原始例外。
+  const extractionFailed = hasLegacyAiError || legacyResult && legacyResult.errorType === 'legacy_raw_html_extraction_error';
+  failure.readerSteps = [newsReaderStep_('jina', jinaResult)];
+  if (extractionFailed && legacyResult.statusCode >= 200 && legacyResult.statusCode < 300) {
+    failure.readerSteps.push(newsReaderStep_('legacy_fetch', { errorType: 'ok', httpStatus: legacyResult.statusCode }));
+  }
+  failure.readerSteps.push(newsReaderStep_(extractionFailed ? 'html_extraction' : 'legacy_fetch', legacyResult));
+  return failure;
+}
+
+function newsReaderStep_(stage, result) {
+  const type = result && result.errorType;
+  const code = type === 'ok' ? 'ok' : normalizeNewsErrorType_(type);
+  const status = getReaderFailureHttpStatus_(result || {});
+  const reason = normalizeAiErrorReason_(result && result.errorReason);
+  return { stage: stage, errorType: code, errorReason: reason, httpStatus: Number.isInteger(status) && status >= 100 && status <= 599 ? status : 0 };
+}
+
+function normalizeNewsErrorType_(type) {
+  if (typeof type !== 'string') return 'reader_error';
+  if (type.startsWith('ai_')) return normalizeAiErrorType_(type);
+  return type === 'unsupported_social_platform' || Object.prototype.hasOwnProperty.call(getReaderErrorMessages_(), type) ? type : 'reader_error';
 }
 
 function detectWebReaderRoute_(url) {
