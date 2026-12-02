@@ -142,6 +142,7 @@ function performDataCleanupLocked_(cleanupKey, conversationId) {
     addDetail('本週手動註記', clearWeeklyNotesLocked_(conversationId));
 
   } else if (cleanupKey === 'pending_replies') {
+    finishStagedNewsFailures_(conversationId);
     addDetail(PENDING_REPLIES_SHEET_NAME, deleteConversationRowsLocked_(ensurePendingRepliesSheet_(), conversationId));
 
   } else {

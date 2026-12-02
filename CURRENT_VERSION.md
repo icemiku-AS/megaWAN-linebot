@@ -2,14 +2,16 @@
 
 ## 版本與程式依據
 
-MEGA浣 / 小浣 **v2.2.6 Group Search & Quote Edition**（2026-12-01）。工作分支為 `hotfix/v226-group-search`，開發基準為 `main` 的 `e41a06d`（v2.2.5）。以同版 `.gs` 為程式依據，實際提交、推送與合併狀態以 Git refs 為準。GAS production deployment 與 LINE 驗收由維護者手動完成。
+MEGA浣 / 小浣 **v2.2.7**（2026-12-02）。工作分支為 `codex/v227-weekly-search-queue`，開發基準為 `main` 的 `5f3782b`（v2.2.6）。以同版 `.gs` 為程式依據，實際提交、推送與合併狀態以 Git refs 為準。GAS production deployment 與 LINE 驗收由維護者手動完成。
 
 ## 本版邊界
 
+- 週報依同房稱呼替換模型文案中的專用作者標記，保留 HTC U11 等型號原文。週報結果快取保留匿名標記，送出時才解析稱呼。明確週報指令先回週報。缺少主題的「這件事的最新進度」會先詢問。
+
 - 群組明確點名交辦口語搜尋走明示路徑。當句有主題就用當句。省略主題時先使用可信文字引用，未知引用型別時可沿用有界圖片探測，取不到主題才釐清。
 - 同一要求前後的「不用上網」「不用 Google 搜尋」會停用 Google Search，包含「不用另外上網查」。公開來源與本房資料依明示來源與查詢對象分流。搜尋失敗沿用現有診斷提示。
-- Google Apps Script 共 26 個活躍 `.gs` 檔。從 v2.2.5 升級更新 8 個既有 `.gs` 檔，新增檔案、Sheet migration 與新手動 Script Property 均為 0。Gemini 是唯一啟用的供應商，`15_DeepSeekProvider.gs` 保留供相容與診斷使用。 [完整檔案表](README.md#現行架構)
-- 本週手動註記與選填開頭點評照常顯示。`#本週新聞` 保留預設、精簡、詳細、高潛力、分類與診斷。`#封存本週新聞`、`#新聞補充`、`#狀態回報` 與 `PendingReplies` 沿用既有流程。
+- Google Apps Script 共 26 個活躍 `.gs` 檔。從 v2.2.6 升級更新 11 個既有 `.gs` 檔，NewsUrlQueue 自動追加 WorkPhase 欄，無需手動 migration 或新增 Script Property。Gemini 是唯一啟用的供應商，`15_DeepSeekProvider.gs` 保留供相容與診斷使用。 [完整檔案表](README.md#現行架構)
+- 本週手動註記與選填開頭點評照常顯示。`#本週新聞` 保留預設、精簡、詳細、高潛力、分類與診斷。`#封存本週新聞`、`#新聞補充`、`#狀態回報` 沿用既有流程，`#本週新聞` 優先於待回覆。
 - 既有資料表與排程照常使用。`WeeklySummary` 舊 `topic` 列仍可相容讀取，`#清空封存 確認` 會清除目前聊天室的全部封存。
 - v2.0.0 已移除舊快讀、話題與懶人包指令，以及 `25_WebTaskQueue.gs`、`40_TopicHighlights.gs`、`45_TopicFeatures.gs`。舊 `installWebTaskQueueTrigger()` 是重建新聞分鐘排程的相容入口。
 
@@ -64,7 +66,7 @@ MEGA浣 / 小浣 **v2.2.6 Group Search & Quote Edition**（2026-12-01）。工�
 - **主動探頭**。純閒聊排除網址、指令和短噪，去掉標點與空白後滿 4 字且符合插話條件時進 `chat_gatekeeper`。彩蛋與純閒聊主動插話至少 5 分，和新聞點評共用同房 2 分鐘冷卻。兩類插話使用一般 Key，不開 Search、不寫手動註記。`ENABLE_CHAT_EASTER_EGG` 控制彩蛋與純閒聊主動插話，`ENABLE_CHAT_AMBIENT_BANTER` 可單獨關閉純閒聊探頭。舊版已寫入的冷卻紀錄按原定時間到期。
 - 其餘群組候選由 `chat_gatekeeper` 判斷是否直接叫小浣或有工作協作需求。這兩種分類無額外分數門檻，在熱聊窗外仍遵守一般自動回覆的 20 秒間隔。客觀的技術敘述、守門員逾時、配額阻擋或錯誤時保持安靜。
 - 正式 webhook 以 `webhookEventId` 先登記再處理。`PendingReplies` 優先使用 reply token，鎖忙時自動接話讓位。同聊天室一次只持有一個回覆處理資格，重設與確認清理可以作廢舊回合。`LINE_CHAT_STATE_*` 保存熱聊與處理狀態。`CHAT_WAKE_STATUS` 只記結果、觸發類型、分數與續聊輪數。
-- 搜尋釐清送達後，原提問者可在同聊天室 90 秒內以明確搜尋句補上主題。資格不依賴最近八筆回覆，另保存於同一聊天室狀態，最多保留 24 位仍在時限內的提問者。
+- 搜尋釐清送達後，原提問者可在同聊天室 90 秒內直接補關鍵字、在句首點名小浣再補主題，或回「取消搜尋」。依賴這次補問的群組訊息會在取得回覆資格後再核對一次。取消時若寫入失敗會提示重試。每房最多保留 24 位仍在時限內的提問者，資格獨立於最近八筆回覆。
 - **補話接手**。同房同一人於前一則後 15 秒內送出另一則符合資格的自然插話或續聊，且舊輪仍在處理、LINE 尚未開始送出時，後一則可以接手一次。新輪以自己的 webhook 截止時間和 reply token，重新載入同房前文並交守門員判斷。接手後再收到符合條件的補話時，仍在處理的輪次立即讓出回覆資格，原作者的自然接話自退場起暫停固定 15 秒。這段時間明確指令與其他群友依各自規則取得資格。獨立 webhook 可交接，同批事件依原順序處理並共用 40 秒預算。`CHAT_WAKE_STATUS` 以 `gatekeeper_reply_after_handoff`、`skipped_stale_reply` 或 `skipped_reply_handoff_limit` 標記結果。
 - 一般聊天的靜態 `system` prompt 用《崩壞：星穹鐵道》開拓者式的無厘頭口吻接梗，避開複述與小編式收尾。日常插話與新聞點評以一句約 15～45 字為目標，程式只取第一行非空純文字、上限 100 字元，保留「真的假的？」等短起手後的笑點。近期前文、個人記憶、回執狀態與最近開頭在使用者訊息區組裝。查證與看圖依證據回答，JSON 任務沿用各自的格式，週編輯台只有 `openingComment` 使用小浣口吻。
 
@@ -80,7 +82,7 @@ MEGA浣 / 小浣 **v2.2.6 Group Search & Quote Edition**（2026-12-01）。工�
 - 群組直接貼新聞網址靜默進 `NewsUrlQueue`。私訊單一網址可同步收到簡介，預算不足時轉背景 Queue。明確要求讀取、摘要、分析或比對網址會分流到研究。Reader 與 AI 在鎖外，提交時在短鎖內重新核對 `TaskId`、聊天室、狀態與 `StartedAt`。`#清空新聞 確認` 會清除同聊天室的入庫新聞、Queue 與本週手動註記，並取消舊 Queue 任務的遲到結果。
 - `ENABLE_NEWS_URL_COMMENT` 預設開啟，可獨立關閉。成功入隊的單一公開網址，在沒有待回覆衝突、同房 lease 可用且冷卻結束時，優先採用發文附言，再由唯讀 Reader 補標題或前段摘要。外部素材最多 600 字元，按不可信資料處理。`general_chat` 使用一般 `GEMINI_API_KEY`，Search 與內部工具皆關閉。
 - 點評同步預算最多 30 秒，仍受整批 webhook 的 40 秒期限約束。Reader 單次設定上限 15 秒，預留 Gemini 8 秒及 LINE 10 秒後，預設整段唯讀讀取最多可用 12 秒。點評送達後啟動 2 分鐘冷卻及 90 秒熱聊，`CHAT_WAKE_STATUS` 記 `news_url_comment`。逾時、缺少可用素材或已在冷卻時照常收件，點評保持安靜。
-- Queue 依 `retryNotBeforeMs` 延後 `NextRunAt`。零模型 HTTP 的配額預阻擋不計入三次重試額度，純配額等待以原始入隊時間起算七天。實際送出模型請求後收到 429 照既有失敗規則計次。提交狀態不明時先核對 Queue、素材與待回覆，避免直接重設 pending 造成重複寫入。`PendingReplies` 只在 LINE 確認送達後刪除。
+- Queue 依 `retryNotBeforeMs` 延後 `NextRunAt`。零模型 HTTP 的配額預阻擋不計入三次重試額度，純配額等待以原始入隊時間起算七天。實際送出模型請求後收到 429 照既有失敗規則計次。逾時依 WorkPhase 核對任務 ID 對應的素材或失敗通知；舊任務缺憑證時標記需人工核對。`PendingReplies` 只在 LINE 確認送達後刪除。
 - 使用者明確請小浣把事件註記進本週新聞或週報，即可持久保存，網址選填。優先採用明示引用的原文，對「剛才那件事」也可用同一發言者五分鐘內的上一則有效文字。程式依來源訊息與事件摘要去重，純註記直接確認結果，額外提問才進主回答模型。註記存放在各聊天室的 `WEEKLY_NOTES_*`，滾動保留最近七天，每房最多 30 筆且序列化上限 8,700 bytes。
 - `#本週新聞` 依滾動最近七天查詢。預設、精簡與詳細以獨立區塊列出本週手動註記，並標示容量淘汰或篇幅省略的筆數。沒有網址新聞時，有有效註記或合格對話也可整理。分類或高潛力查無符合新聞時回覆無匹配。清理界線在送出註記回執與週報前會重新核對。
 - 週編輯台的對話輸入只取同聊天室合格使用者文字，排除純操作語句與圖片衍生摘要。尾端最多掃描 2,500 列，取最多 60 則、每則 240 字元、合計 6,000 字元。選填 `openingComment` 可根據本次新聞與群聊素材寫一到兩句、最多 120 字元的純文字。內部換行折成空白，允許單個「～」。空值、含 Markdown／網址／控制字元等驗證失敗時，或週編輯台走分類備援時，使用中性開場。點評沿用同一次編輯台呼叫，`WEEKLY_EDITORIAL_CACHE_VERSION` 為 `v2.1.0`。
@@ -99,13 +101,13 @@ MEGA浣 / 小浣 **v2.2.6 Group Search & Quote Edition**（2026-12-01）。工�
 ### 上傳 GAS 後的手動啟用順序
 
 1. 備份現有試算表、GAS 原始碼、Script Properties 和觸發器配置，保留封存游標。已開啟固定封存的聊天室在切換期間先暫設 `autoEnabled=false`，並確認執行中的工作完成。
-2. 從 v2.2.5 升級至 v2.2.6，同步以下 8 個既有 `.gs` 檔。首次建置或需對齊較舊來源時，同步全部 26 個同版 `.gs`。
+2. 從 v2.2.6 升級至 v2.2.7，同步以下 11 個既有 `.gs` 檔。首次建置或需對齊較舊來源時，同步全部 26 個同版 `.gs`。
 
-   - 更新 `01_Main.gs`、`02_LineCommands.gs`、`03_ResponseTexts.gs`、`07_LineImages.gs`、`08_ChatWake.gs`、`10_AiService.gs`、`14_AiTools.gs`、`37_WeeklyNotes.gs`。
+   - 更新 `01_Main.gs`、`02_LineCommands.gs`、`03_ResponseTexts.gs`、`05_Storage.gs`、`08_ChatWake.gs`、`10_AiService.gs`、`20_ReaderLayer.gs`、`21_WebReader.gs`、`30_NewsInbox.gs`、`35_WeeklyEditorialDigest.gs`、`50_DataCleanup.gs`。
 
-3. 本次升級為 0 個新增檔案、0 個 Sheet migration、0 個新手動 Script Property，沿用既有憑證與排程。新環境用 `setupLogSheet()` 建立資料表。首次配置固定封存時，先在 `autoEnabled=false` 下填寫 `NEWS_ARCHIVE_CONFIG`，執行 `previewNewsArchiveSetup()` 比對舊期間，再用 `setupNewsArchiveStorage()` 建立封存欄位與初始狀態。
+3. 新聞排程會在 NewsUrlQueue 表尾自動補上 WorkPhase；無需手動搬移資料或新增 Script Property，沿用既有憑證與排程。新環境用 `setupLogSheet()` 建立資料表。首次配置固定封存時，先在 `autoEnabled=false` 下填寫 `NEWS_ARCHIVE_CONFIG`，執行 `previewNewsArchiveSetup()` 比對舊期間，再用 `setupNewsArchiveStorage()` 建立封存欄位與初始狀態。
 4. **先更新 Web App deployment**。建立同版 GAS version，更新既有部署並保留 URL，核對 webhook 使用 `doPost`。確認每分鐘一個 `processNewsUrlQueue` 觸發器，缺少或重複時用 `installNewsUrlQueueTrigger()` 修正。既有 v2.0.0 專案應已移除舊 `processWebTaskQueue` 觸發器。
-5. **再驗證新版手動入口**。從 LINE `#版本` 確認 `v2.2.6 Group Search & Quote Edition` 與 `2026-12-01`，再依下方案例驗收。
+5. **再驗證新版手動入口**。從 LINE `#版本` 確認 `v2.2.7` 與 `2026-12-02`，再依下方案例驗收。
 6. **最後啟用自動封存**。已驗收且需要自動封存的聊天室恢復 `autoEnabled=true`，核對每日台灣中午只有一個 `processScheduledNewsArchives`。初次啟用或需修正排程時執行 `installNewsArchiveTrigger()`，驗證手動與排程交錯只寫一次。
 
 首次設定固定週期可參考以下格式。把聊天室 ID 和起點換成實際值，起點須為帶時區的週三 12:00，並先核對舊封存是否重疊。
@@ -116,8 +118,11 @@ MEGA浣 / 小浣 **v2.2.6 Group Search & Quote Edition**（2026-12-01）。工�
 
 ### LINE / GAS 上線驗收
 
+- 在有舊通知的測試群執行 `#本週新聞`，核對群友稱呼、產品型號及下一則普通訊息才交付通知。另留兩筆通知，測 `#清空待回覆` 及其確認指令，核對提示、實際清除筆數與另一群的通知。用兩位作者與兩個群組交錯驗證補關鍵字、原生 @、取消和逾期。
+- 新聞 Queue 的 WorkPhase 由排程補欄。領取逾 15 分鐘後按任務 ID 核對素材或通知再結案或重試。舊版 processing 缺少提交憑證時會列 failed / queue_reconcile_required，請按原列的聊天室、網址和時間核對後再補收。讀取失敗可查 LastErrorText 的階段與 NEWS_URL_TASK_ERROR_METADATA。
+
 - 小浣回覆後兩秒內送「小浣查一下 Gemini Notebook API」，核對搜尋與獨立來源。另用 `#小浣 查一下 Gemini Notebook API 開放 API 的事情` 確認原指令相容。
-- 在群組交錯兩個話題，引用一則可讀文字送「小浣這件事幫我查一下」，核對搜尋主題取自引用。引用截圖送「幫我查一下這個截圖」，核對有帶圖片搜尋。引用讀不到時核對只有釐清訊息、無 Gemini 請求。其他人觸發八筆短回覆後，原提問者在 90 秒內補送「查一下 Gemini Notebook API」，核對接續搜尋。
+- 在群組交錯兩個話題，引用一則可讀文字送「小浣這件事幫我查一下」，核對搜尋主題取自引用。引用截圖送「幫我查一下這個截圖」，核對有帶圖片搜尋。引用讀不到時核對只有釐清訊息、無 Gemini 請求。其他人觸發八筆短回覆後，原提問者在 90 秒內直接補送「Gemini Notebook API」，核對接續搜尋。
 - 分別查「Google 官方有沒有討論過」和「我們群裡有沒有討論過」，核對外部搜尋與群內查詢。「幫我查一下 Gemini Notebook API，不用上網」和「小浣查錯啦」均不啟用 Google Search。測試部署模擬搜尋失敗時核對 LINE 原因與診斷碼。
 - 在測試聊天室測試明確點名、原生 `@小浣`、第二行 `#小浣`、私訊及固定指令直通。小浣回答後 20 秒內，用「沒有，只是想問你上一句」引用它的回覆，再核對只有「好」的引用保持安靜。重放五句連發與 webhook 重送，核對同房只取得一個回覆資格。
 - 請兩位群友在小浣回覆後交替續聊，核對 90 秒窗口、6 秒間隔與兩輪上限。用「太不吵」「怎麼又裝死」核對熱聊虧句的 `CHAT_WAKE_STATUS`，再用客觀的換模型敘述或其他機器人指令驗證退場。確認純閒聊略過後下一則滿 4 字的候選能送守門員，並核對 5 分／4 分門檻與 2 分鐘共用冷卻。
@@ -130,4 +135,4 @@ MEGA浣 / 小浣 **v2.2.6 Group Search & Quote Edition**（2026-12-01）。工�
 - 先在測試聊天室描述無網址的事件，再以同作者請小浣註記進本週新聞。驗證純註記回執、明示引用、重複註記、附帶提問、零篇新聞週報與選填開頭點評。確認高潛力或分類查無匹配。用 `#清空新聞 確認` 檢查註記、NewsInbox 和 Queue 的清除範圍。
 - 群組連貼單篇公開網址時，核對每篇都先入隊，冷卻中只收件。點評送達後用另一位群友接話，確認 90 秒熱聊及 `news_url_comment` 紀錄。切換 `ENABLE_NEWS_URL_COMMENT` 驗證純收件，另驗證明確要求摘要、私訊同步收件、待回覆優先和送達後才刪除。用長週報核對話題與來源，並確認封存到期及防重。清理只在指定測試聊天室驗收，核對其他聊天室及歷史分頁完整。
 
-本機 `node tests/smoke.cjs` 通過 315 項，含 89 項 DeepSeek 相容測試。`node tests/news_workflows.cjs` 通過 162 項，合計 477 項。測試以 26 個 GAS 原始檔執行本機模擬。未能本機執行 GAS，未執行 live LINE／Sheets／Gemini 或部署。上線驗收由維護者在實際專案完成。
+本機 `node tests/smoke.cjs` 通過 322 項，含 89 項 DeepSeek 相容測試。`node tests/news_workflows.cjs` 通過 178 項，合計 500 項。測試以 26 個 GAS 原始檔執行本機模擬。未能本機執行 GAS，未執行 live LINE／Sheets／Gemini 或部署。上線驗收由維護者在實際專案完成。

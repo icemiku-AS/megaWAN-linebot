@@ -23,6 +23,7 @@ const NEWS_TOPIC_POTENTIAL_VALUES = ['低', '中', '高'];
 const MAX_NEWS_QUEUE_TASKS_PER_RUN = 2;
 const MAX_NEWS_URLS_PER_MESSAGE = 10;
 const MAX_NEWS_QUEUE_RETRY_COUNT = 3;
+const NEWS_QUEUE_LEASE_MS = 15 * 60 * 1000;
 const MAX_NEWS_QUEUE_QUOTA_WAIT_MS = 7 * 86400000;
 const DEFAULT_WEEKLY_NEWS_DAYS = 7;
 const DEFAULT_WEEKLY_NEWS_ARCHIVE_MEMORY_COUNT = 4;
@@ -42,7 +43,7 @@ const NEWS_URL_PERMANENT_ERROR_TYPES = [
 ];
 
 function ensureNewsUrlQueueSheet_() {
-  const headers = ['TaskId', 'CreatedAt', 'UpdatedAt', 'ConversationId', 'SourceType', 'UserId', 'GroupId', 'RoomId', 'UserPrompt', 'Url', 'Status', 'RetryCount', 'NextRunAt', 'LastErrorType', 'LastErrorText', 'StartedAt', 'FinishedAt'];
+  const headers = ['TaskId', 'CreatedAt', 'UpdatedAt', 'ConversationId', 'SourceType', 'UserId', 'GroupId', 'RoomId', 'UserPrompt', 'Url', 'Status', 'RetryCount', 'NextRunAt', 'LastErrorType', 'LastErrorText', 'StartedAt', 'FinishedAt', 'WorkPhase'];
   return ensureSheetWithHeaders_(NEWS_URL_QUEUE_SHEET_NAME, headers);
 }
 
@@ -343,8 +344,10 @@ function enqueueNewsUrlTasks(event, conversationId, userText, retryAtMs) {
   const now = new Date();
 
   partitionedUrls.supportedUrls.forEach(function(url) {
-    sheet.appendRow([createSimpleId('newsq'), now, now, conversationId, source.type || '', source.userId || '', source.groupId || '', source.roomId || '', truncateForSheet(userText || ''), url, 'pending', 0,
-      new Date(Math.max(now.getTime(), normalizeAiRetryNotBeforeMs_(retryAtMs) || 0)), '', '', '', '']);
+    appendRowByHeaders_(sheet, { TaskId: createSimpleId('newsq'), CreatedAt: now, UpdatedAt: now,
+      ConversationId: conversationId, SourceType: source.type || '', UserId: source.userId || '',
+      GroupId: source.groupId || '', RoomId: source.roomId || '', UserPrompt: truncateForSheet(userText || ''),
+      Url: url, Status: 'pending', RetryCount: 0, NextRunAt: new Date(Math.max(now.getTime(), normalizeAiRetryNotBeforeMs_(retryAtMs) || 0)) });
   });
 
   return {
@@ -391,7 +394,7 @@ function processNewsUrlQueue() {
     return;
   }
 
-  let tasksToProcess = [];
+  const tasksToProcess = [];
   try {
     const sheet = ensureNewsUrlQueueSheet_();
     const data = readQueueTaskData_(sheet);
@@ -399,13 +402,15 @@ function processNewsUrlQueue() {
     const now = new Date();
     const values = data.rows;
 
-    for (let i = 0; i < values.length; i++) {
-      if (tasksToProcess.length >= MAX_NEWS_QUEUE_TASKS_PER_RUN) break;
+    let handled = 0;
+    for (let i = 0; i < values.length && handled < MAX_NEWS_QUEUE_TASKS_PER_RUN; i++) {
       const row = values[i];
       const status = getRowValueByHeader_(row, headerMap, 'Status');
       const nextRunAt = getRowValueByHeader_(row, headerMap, 'NextRunAt');
-      if (status !== 'pending') continue;
-      if (nextRunAt && new Date(nextRunAt).getTime() > now.getTime()) continue;
+      const started = new Date(getRowValueByHeader_(row, headerMap, 'StartedAt')).getTime();
+      if (status === 'processing') {
+        if (Number.isFinite(started) && started > now.getTime() - NEWS_QUEUE_LEASE_MS) continue;
+      } else if (status !== 'pending' || nextRunAt && new Date(nextRunAt).getTime() > now.getTime()) continue;
       const taskId = getRowValueByHeader_(row, headerMap, 'TaskId');
       const conversationId = getRowValueByHeader_(row, headerMap, 'ConversationId');
       if (typeof taskId !== 'string' || !taskId.trim() || data.idCounts[taskId] !== 1 ||
@@ -414,32 +419,124 @@ function processNewsUrlQueue() {
       }
 
       const sheetRowNumber = i + 2;
-      setCellByHeader_(sheet, sheetRowNumber, headerMap, 'UpdatedAt', now);
-      setCellByHeader_(sheet, sheetRowNumber, headerMap, 'StartedAt', now);
-      setCellByHeader_(sheet, sheetRowNumber, headerMap, 'Status', 'processing');
-      SpreadsheetApp.flush();
-      const startedAtMs = new Date(sheet.getRange(sheetRowNumber, headerMap.StartedAt).getValues()[0][0]).getTime();
-      if (!Number.isFinite(startedAtMs) || startedAtMs <= 0) throw createAiValidationError_('Queue claim timestamp could not be read back.', false);
-
-      tasksToProcess.push({
-        taskId: taskId, conversationId: conversationId, startedAtMs: startedAtMs,
-        createdAtMs: new Date(getRowValueByHeader_(row, headerMap, 'CreatedAt')).getTime(),
-        sourceType: getRowValueByHeader_(row, headerMap, 'SourceType'),
-        userId: getRowValueByHeader_(row, headerMap, 'UserId'),
-        groupId: getRowValueByHeader_(row, headerMap, 'GroupId'),
-        roomId: getRowValueByHeader_(row, headerMap, 'RoomId'),
-        userPrompt: getRowValueByHeader_(row, headerMap, 'UserPrompt'),
-        url: getRowValueByHeader_(row, headerMap, 'Url'),
-        retryCount: Number(getRowValueByHeader_(row, headerMap, 'RetryCount') || 0)
-      });
+      handled++;
+      try {
+        const task = claimNewsQueueRowLocked_(sheet, sheetRowNumber, row, headerMap, now);
+        if (task) tasksToProcess.push(task);
+      } catch (error) {
+        // 跨表核對或領取寫入中斷，只延後這一列。保留提交階段與既有重試排程。
+        console.warn('NEWS_QUEUE_CLAIM_FAILED');
+        try {
+          const currentStatus = sheet.getRange(sheetRowNumber, headerMap.Status).getValues()[0][0];
+          if (currentStatus === 'processing') setCellByHeader_(sheet, sheetRowNumber, headerMap, 'StartedAt', now);
+          else if (currentStatus === 'pending') setCellByHeader_(sheet, sheetRowNumber, headerMap, 'NextRunAt',
+            new Date(Math.max(now.getTime() + NEWS_QUEUE_LEASE_MS, new Date(nextRunAt).getTime() || 0)));
+          SpreadsheetApp.flush();
+        } catch (ignore) { console.warn('NEWS_QUEUE_CLAIM_DEFER_FAILED'); }
+      }
     }
   } finally {
-    try { SpreadsheetApp.flush(); } finally { queueLock.releaseLock(); }
+    try { SpreadsheetApp.flush(); } catch (ignore) { console.warn('NEWS_QUEUE_FLUSH_FAILED'); }
+    finally { queueLock.releaseLock(); }
   }
 
   tasksToProcess.forEach(function(task) {
     processSingleNewsUrlTask_(task);
   });
+}
+
+function claimNewsQueueRowLocked_(sheet, rowNumber, row, headers, now) {
+  const get = function(key) { return getRowValueByHeader_(row, headers, key); };
+  const put = function(key, value) { setCellByHeader_(sheet, rowNumber, headers, key, value); };
+  const recovering = get('Status') === 'processing';
+  if (recovering && recoverNewsQueueClaim_(sheet, rowNumber, row, headers, now)) return null;
+  const retries = Number(get('RetryCount') || 0) + (recovering ? 1 : 0);
+  // 先換領取時間，才重新開放結果提交；舊 worker 即使回來也不能認領這一輪。
+  put('StartedAt', now);
+  if (recovering) put('RetryCount', retries);
+  put('WorkPhase', 'running');
+  if (get('FinishedAt')) put('FinishedAt', '');
+  put('UpdatedAt', now);
+  put('Status', 'processing');
+  SpreadsheetApp.flush();
+  const startedAtMs = new Date(sheet.getRange(rowNumber, headers.StartedAt).getValues()[0][0]).getTime();
+  if (!Number.isFinite(startedAtMs) || startedAtMs <= 0) throw createAiValidationError_('Queue claim timestamp could not be read back.', false);
+  return {
+    taskId: get('TaskId'), conversationId: get('ConversationId'), startedAtMs: startedAtMs,
+    createdAtMs: new Date(get('CreatedAt')).getTime(), sourceType: get('SourceType'),
+    userId: get('UserId'), groupId: get('GroupId'), roomId: get('RoomId'), userPrompt: get('UserPrompt'),
+    url: get('Url'), retryCount: retries
+  };
+}
+
+// 只在領取鎖內執行。逾時且已進入跨表提交時，用任務 ID 查核輸出，不能只比網址。
+function recoverNewsQueueClaim_(sheet, rowNumber, row, headers, now) {
+  const get = function(key) { return getRowValueByHeader_(row, headers, key); };
+  const put = function(key, value) { setCellByHeader_(sheet, rowNumber, headers, key, value); };
+  const phase = get('WorkPhase');
+  const task = { taskId: get('TaskId'), conversationId: get('ConversationId'), url: get('Url'),
+    userId: get('UserId'), groupId: get('GroupId'), roomId: get('RoomId'), sourceType: get('SourceType') };
+  if (phase === 'pending') {
+    put('Status', 'pending');
+    return true;
+  }
+  if (phase === 'failed') {
+    if (!hasNewsQueueOutput_(PENDING_REPLIES_SHEET_NAME, 'PendingId', 'queue_notice_' + task.taskId, task.conversationId)) {
+      createPendingReplyFromTask(task, formatNewsUrlFailureNotice_(task.url, get('LastErrorText')), 'news_url_failed');
+    }
+    SpreadsheetApp.flush();
+    put('Status', 'failed');
+    return true;
+  }
+  if (phase === 'done' && hasNewsQueueOutput_(NEWS_INBOX_SHEET_NAME, 'NewsId', 'news_' + task.taskId, task.conversationId)) {
+    put('Status', 'done');
+    return true;
+  }
+  const recoverable = phase === 'running' || phase === 'done';
+  if (recoverable && Number(get('RetryCount') || 0) + 1 < MAX_NEWS_QUEUE_RETRY_COUNT) return false;
+
+  // 舊版領取沒有提交憑證，通知也可能已送達刪除。保留原列供人工核對。
+  const diagnostic = recoverable ? '多次處理中斷，請核對新聞素材後補收。' : '舊任務缺少提交憑證，請逐筆核對素材及待回覆後決定是否補收。';
+  put('LastErrorType', recoverable ? 'queue_lease_exhausted' : 'queue_reconcile_required');
+  put('LastErrorText', diagnostic);
+  put('FinishedAt', now);
+  put('UpdatedAt', now);
+  if (recoverable) {
+    put('RetryCount', MAX_NEWS_QUEUE_RETRY_COUNT);
+    put('WorkPhase', 'failed');
+    SpreadsheetApp.flush();
+    createPendingReplyFromTask(task, formatNewsUrlFailureNotice_(task.url, diagnostic), 'news_url_failed');
+  }
+  SpreadsheetApp.flush();
+  put('Status', 'failed');
+  return true;
+}
+
+function hasNewsQueueOutput_(sheetName, idHeader, id, conversationId) {
+  const sheet = getSpreadsheet_().getSheetByName(sheetName);
+  if (!sheet || sheet.getLastRow() <= 1) return false;
+  const headers = getHeaderMap_(sheet);
+  if (!headers[idHeader] || !headers.ConversationId) throw new Error('queue_output_headers_missing');
+  const ids = sheet.getRange(2, headers[idHeader], sheet.getLastRow() - 1, 1).getValues();
+  return ids.some(function(value, index) {
+    return value[0] === id && sheet.getRange(index + 2, headers.ConversationId).getValues()[0][0] === conversationId;
+  });
+}
+
+// 交付或清理會移除通知憑證，須先在同把鎖內結清相符的失敗任務。
+function finishStagedNewsFailures_(conversationId, taskId) {
+  const queue = getSpreadsheet_().getSheetByName(NEWS_URL_QUEUE_SHEET_NAME);
+  if (!queue || queue.getLastRow() <= 1) return;
+  const data = readQueueTaskData_(queue);
+  let changed = false;
+  data.rows.forEach(function(row, index) {
+    const get = function(key) { return getRowValueByHeader_(row, data.headers, key); };
+    if (get('ConversationId') !== conversationId || get('Status') !== 'processing' || get('WorkPhase') !== 'failed' ||
+        (taskId && get('TaskId') !== taskId) || data.idCounts[get('TaskId')] !== 1) return;
+    setCellByHeader_(queue, index + 2, data.headers, 'Status', 'failed');
+    changed = true;
+  });
+  if (changed) SpreadsheetApp.flush();
 }
 
 function processSingleNewsUrlTask_(task) {
@@ -449,17 +546,30 @@ function processSingleNewsUrlTask_(task) {
   let analysis;
   let failure;
   let failed = false;
+  let stage = 'reader';
+  let readerSteps = [];
   try {
     const webResult = fetchAndExtractWebPageByReaderLayer_(task.url);
     if (!webResult.ok) {
+      if (Array.isArray(webResult.readerSteps)) {
+        readerSteps = webResult.readerSteps.slice(0, 3).filter(function(step) {
+          return step && ['jina', 'html_extraction', 'legacy_fetch'].includes(step.stage);
+        }).map(function(step) {
+          const safe = newsReaderStep_(step.stage, step);
+          return safe.stage + '=' + safe.errorType + (safe.errorReason && safe.errorReason !== safe.errorType ? '/' + safe.errorReason : '') +
+            (safe.httpStatus ? '/HTTP' + safe.httpStatus : '');
+        });
+      }
       throw createNewsUrlReaderError_(webResult);
     }
 
     const afterRead = withQueueTaskResult_(NEWS_URL_QUEUE_SHEET_NAME, task, null);
     if (afterRead.status !== 'ready') return afterRead;
+    stage = 'news_analysis';
     analysis = analyzeNewsUrlWithAi_(task.url, webResult);
 
     if (isWeakAutoNewsClassification_(analysis, task.url)) {
+      stage = 'weak_classification';
       throw createAiValidationError_('weak_auto_classification: AI classification is insufficient for NewsInbox', true);
     }
   } catch (error) { failed = true; failure = error; }
@@ -468,6 +578,7 @@ function processSingleNewsUrlTask_(task) {
     UpdatedAt: now, FinishedAt: now, LastErrorType: '', LastErrorText: '', Status: 'done'
   }, function() {
     appendNewsInboxRowLocked_(Object.assign({}, analysis, {
+      newsId: 'news_' + task.taskId,
       conversationId: task.conversationId,
       sourceType: task.sourceType,
       userId: task.userId,
@@ -482,7 +593,8 @@ function processSingleNewsUrlTask_(task) {
 
   const error = failure;
   const errorText = error && error.message ? error.message : String(error);
-  const errorType = error && error.errorType ? error.errorType : classifyNewsUrlError_(errorText);
+  const type = error && error.errorType;
+  const errorType = type ? normalizeNewsErrorType_(type) : classifyNewsUrlError_(errorText);
   const quota = getAiQuotaRetryHint_(error);
   const createdAt = Number(task.createdAtMs);
   const quotaDeadline = createdAt > 0 && createdAt <= now.getTime() ? createdAt + MAX_NEWS_QUEUE_QUOTA_WAIT_MS : 0;
@@ -491,11 +603,17 @@ function processSingleNewsUrlTask_(task) {
   const retryableHint = error && typeof error.retryable === 'boolean' ? error.retryable : null;
   const httpStatus = Number(error && error.httpStatus || 0);
   const shouldRetry = shouldRetryNewsUrlError_(errorType, errorText, retryableHint, httpStatus);
-  const diagnosticText = getBotTextReaderError_(error);
+  const fields = error && (error.invalidFields || error.aiResult && error.aiResult.invalidFields);
+  const invalidFields = Array.isArray(fields) ? buildNewsAnalysisSchema_().required.filter(function(name) { return fields.includes(name); }) : [];
+  const diagnosticText = getBotTextReaderError_(error) + '\n階段：' + stage +
+    (invalidFields.length ? '（欄位：' + invalidFields.join(', ') + '）' : '') +
+    (readerSteps.length ? '\n' + readerSteps.join('；') : '');
   console.log('NEWS_URL_TASK_ERROR_METADATA ' + JSON.stringify({
     errorType: errorType,
     errorReason: normalizeAiErrorReason_(error && error.errorReason),
-    readerRoute: String(error && error.readerRoute || ''),
+    stage: stage, invalidFields: invalidFields, readerSteps: readerSteps,
+    readerRoute: [WEB_READER_ROUTE_JINA, WEB_READER_ROUTE_LEGACY, WEB_READER_ROUTE_PTT_OVER18,
+      WEB_READER_ROUTE_FXTWITTER_API, WEB_READER_ROUTE_UNSUPPORTED_SOCIAL].includes(error && error.readerRoute) ? error.readerRoute : '',
     httpStatus: httpStatus,
     retryable: shouldRetry,
     retryNotBeforeMs: quota ? quota.retryNotBeforeMs : null
@@ -511,7 +629,7 @@ function processSingleNewsUrlTask_(task) {
   if (retry) updates.NextRunAt = new Date(nextRunAt);
   else updates.FinishedAt = now;
   return withQueueTaskResult_(NEWS_URL_QUEUE_SHEET_NAME, task, updates, function() {
-    if (!retry) createPendingReplyFromTask(task, getBotTextNewsUrlFailed_(task.url, error), 'news_url_failed');
+    if (!retry) createPendingReplyFromTask(task, formatNewsUrlFailureNotice_(task.url, diagnosticText), 'news_url_failed');
   });
 }
 
@@ -622,7 +740,9 @@ function validateNewsAnalysisContract_(result) {
     return !Object.prototype.hasOwnProperty.call(result || {}, field);
   });
   if (missingFields.length) {
-    throw createAiValidationError_('news_analysis missing fields: ' + missingFields.join(', '), true);
+    const failure = createAiValidationError_('news_analysis missing required fields', true);
+    failure.invalidFields = missingFields;
+    throw failure;
   }
 }
 
@@ -1138,7 +1258,7 @@ function appendNewsInboxRowLocked_(item) {
   // 時間戳必須在取得鎖後產生，並在釋放前完成寫入，避免落在已封存的取樣之前。
   const now = new Date();
   const valuesByHeader = {
-    NewsId: createSimpleId('news'),
+    NewsId: item.newsId || createSimpleId('news'),
     CreatedAt: now,
     ConversationId: item.conversationId || '',
     SourceType: item.sourceType || '',

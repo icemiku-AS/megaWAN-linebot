@@ -12,14 +12,23 @@
 // 3. 展示文案調整不得改變 Sheet 原始資料、指令語意或錯誤處理契約。
 // ======================================================
 
-const BOT_CURRENT_VERSION = 'v2.2.6 Group Search & Quote Edition';
-const BOT_CURRENT_VERSION_DATE = '2026-12-01';
+const BOT_CURRENT_VERSION = 'v2.2.7';
+const BOT_CURRENT_VERSION_DATE = '2026-12-02';
 const BOT_VERSION_HISTORY_LIMIT = 6;
 
 const BOT_VERSION_HISTORY = [
   {
     version: BOT_CURRENT_VERSION,
     date: BOT_CURRENT_VERSION_DATE,
+    summary: '週報顯示本群稱呼，搜尋補問可直接回關鍵字。',
+    changes: [
+      '週報指令優先回覆；背景新聞失敗會另外說明。',
+      '修正舊表待回覆欄位，加入新聞佇列逾時恢復與分階段診斷。'
+    ]
+  },
+  {
+    version: 'v2.2.6 Group Search & Quote Edition',
+    date: '2026-12-01',
     summary: '群組可以直接點名請小浣查資料。當句和引用都無法確定主題時，小浣會先問清楚。',
     changes: [
       '支援「小浣查一下」和「小浣這件事幫我查一下」等口語交辦。',
@@ -593,8 +602,14 @@ function getBotTextUnsupportedSocialUrl_(urls) {
   ].join('\n');
 }
 
-function getBotTextPendingDelivery_(pendingText, alsoAcceptedNewUrl) {
-  let text = ['我剛剛那包資料整理好了，先端上來：', '', pendingText || ''].join('\n');
+function isNewsUrlFailureReplyMode_(mode) {
+  return ['news_url_failed', 'news_url_intake_failed', 'news_url_intake_error', 'news_url_unsupported'].includes(mode);
+}
+
+function getBotTextPendingDelivery_(pendingText, alsoAcceptedNewUrl, replyMode) {
+  const heading = replyMode === 'news_url_unsupported' ? '部分網址未能自動收件。' : isNewsUrlFailureReplyMode_(replyMode)
+    ? '先前貼的新聞未能自動收件。' : '先前的處理結果到了。';
+  let text = [heading, '', pendingText || ''].join('\n');
   if (alsoAcceptedNewUrl) {
     text += ['', '另外，你這次貼的新網址我也收到了。', '網址會進背景佇列，整理後收進 NewsInbox。'].join('\n');
   }
@@ -602,14 +617,16 @@ function getBotTextPendingDelivery_(pendingText, alsoAcceptedNewUrl) {
 }
 
 function getBotTextNewsUrlFailed_(url, failure) {
-  return ['這個網址的自動整理沒有完成：', '', url || '', '', getBotTextReaderError_(failure), '', '你可以用 #新聞補充，加上網址與簡短說明，手動補進新聞素材池。'].join('\n');
+  return formatNewsUrlFailureNotice_(url, getBotTextReaderError_(failure));
+}
+
+function formatNewsUrlFailureNotice_(url, diagnostic) {
+  return ['這個網址的自動整理沒有完成：', '', url || '', '', diagnostic, '', '你可以用 #新聞補充，加上網址與簡短說明，手動補進新聞素材池。'].join('\n');
 }
 
 /** Reader 的固定分類與 AI failure 分開；不憑抓取失敗猜登入牆，也不直接顯示 error/body。 */
-function getBotTextReaderError_(failure) {
-  const result = failure || {};
-  if (typeof result.errorType === 'string' && result.errorType.indexOf('ai_') === 0 || result.aiResult) return getBotTextAiError_(result);
-  const messages = {
+function getReaderErrorMessages_() {
+  return {
     unsafe_url: '網址未通過格式或安全檢查，請確認是可公開讀取的 HTTP/HTTPS 網址。',
     x_twitter_url_without_status_id: '這個 X 網址不是單篇貼文，請提供含 /status/{id} 的貼文連結。',
     fxtwitter_fetch_failed: 'FxTwitter 讀取服務回傳 HTTP 錯誤，請依狀態碼檢查。',
@@ -637,6 +654,12 @@ function getBotTextReaderError_(failure) {
     ptt_empty_content: 'PTT 文章正文經清理後為空，尚未取得可用內容。',
     reader_error: '網址處理未完成，原因尚未確認，請維護者查看執行紀錄。'
   };
+}
+
+function getBotTextReaderError_(failure) {
+  const result = failure || {};
+  if (typeof result.errorType === 'string' && result.errorType.indexOf('ai_') === 0 || result.aiResult) return getBotTextAiError_(result);
+  const messages = getReaderErrorMessages_();
   const code = typeof result.errorType === 'string' && Object.prototype.hasOwnProperty.call(messages, result.errorType) ? result.errorType : 'reader_error';
   const status = normalizeAiOptionalNumber_(getReaderFailureHttpStatus_(result));
   return messages[code] + '\n錯誤代碼：' + code.toUpperCase() + (status >= 100 && status <= 599 ? '｜HTTP ' + status : '');

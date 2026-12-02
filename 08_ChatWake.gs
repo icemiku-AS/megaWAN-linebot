@@ -99,6 +99,21 @@ function hasRecentLineSearchClarification_(state, userId, eventAtMs) {
     Date.now() - at <= CHAT_FOLLOW_UP_WINDOW_MS;
 }
 
+function clearLineSearchClarification_(key, userId, expectedAt) {
+  try {
+    const result = withDataMutationLock_(function() {
+      const state = readLineChatState_(key);
+      if (!state) return { status: 'unavailable' };
+      if (state.searchClarifications && state.searchClarifications[userId] === expectedAt) {
+        delete state.searchClarifications[userId];
+        PropertiesService.getScriptProperties().setProperty(key, JSON.stringify(state));
+      }
+      return { status: 'ok' };
+    }, 250);
+    return result.status === 'ok';
+  } catch (ignore) { return false; }
+}
+
 function getLineChatWakeSignals_(event, key, state, text, quote, weeklyNoteRequested) {
   if (!state) return {};
   const now = Date.now();

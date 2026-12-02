@@ -46,9 +46,10 @@ function tryBuildWeeklyEditorialDigest_(conversationId, items, queryOptions, aiE
       rawConversationItems = [];
     }
 
+    const speakers = new Map();
     const conversationPayload = prepareWeeklyEditorialConversationPayload_(
       rawConversationItems,
-      identifiedItems
+      identifiedItems, speakers
     );
     diagnostic.keptConversationCount = conversationPayload.length;
     if (!identifiedItems.length && !conversationPayload.length) {
@@ -102,6 +103,11 @@ function tryBuildWeeklyEditorialDigest_(conversationId, items, queryOptions, aiE
 
     if (!cacheHit) {
       diagnostic.stage = 'ai';
+      // 先暖同房快取。模型完成時剩餘預算可能已不足以再讀 Sheet。
+      if (speakers.size && aiExecutionContext) {
+        try { getMemberMemories_(conversationId, aiExecutionContext.deadlineAtMs); }
+        catch (ignore) { /* 稱呼是選用資料。 */ }
+      }
       const prompt = buildWeeklyEditorialDigestPrompt_(newsPayload, conversationPayload);
       // HIGH JSON 的 itemId、partition 與 rendered coverage 仍由保守 validator 驗證；
       // 使用共用 webhook deadline，失敗走分類 fallback，不在 webhook 內 retry。
@@ -140,7 +146,9 @@ function tryBuildWeeklyEditorialDigest_(conversationId, items, queryOptions, aiE
       conversationNotice = '本週群組話題：部分話題未通過檢查，以下保留已通過的話題。';
     }
     const text = renderWeeklyNewsWithNotes_(queryOptions, function(options) {
-      return formatWeeklyEditorialDigest_(identifiedItems, partition,
+      const display = resolveWeeklyEditorialSpeakers_(partition, speakers, conversationId,
+        aiExecutionContext && aiExecutionContext.deadlineAtMs);
+      return formatWeeklyEditorialDigest_(identifiedItems, display,
         Object.assign({}, options, { conversationNotice: conversationNotice }));
     });
     diagnostic.stage = 'done';
@@ -309,7 +317,7 @@ function assertWeeklyEditorialNewsPayloadHasNoUrls_(newsPayload) {
 // ConversationLog 去噪、裁切與匿名化
 // ======================================================
 
-function prepareWeeklyEditorialConversationPayload_(rawItems, identifiedNewsItems) {
+function prepareWeeklyEditorialConversationPayload_(rawItems, identifiedNewsItems, speakers) {
   const newsTitleMap = {};
   (identifiedNewsItems || []).forEach(function(entry) {
     const normalizedTitle = normalizeNewsTitleForDuplicateCheck_(entry.item && entry.item.title);
@@ -357,7 +365,7 @@ function prepareWeeklyEditorialConversationPayload_(rawItems, identifiedNewsItem
   }
 
   const selectedChronological = selectedNewestFirst.reverse();
-  const userAliasMap = {};
+  const userAliasMap = Object.create(null);
   let nextAliasNumber = 1;
   const sourceRefs = Object.create(null);
   selectedChronological.forEach(function(item, index) {
@@ -367,7 +375,8 @@ function prepareWeeklyEditorialConversationPayload_(rawItems, identifiedNewsItem
   return selectedChronological.map(function(item) {
     const userKey = item.userId;
     if (userKey && !userAliasMap[userKey]) {
-      userAliasMap[userKey] = 'U' + ('0' + nextAliasNumber).slice(-2);
+      userAliasMap[userKey] = '〔群友' + nextAliasNumber + '〕';
+      if (speakers) speakers.set(userAliasMap[userKey], userKey);
       nextAliasNumber++;
     }
     return {
@@ -379,6 +388,40 @@ function prepareWeeklyEditorialConversationPayload_(rawItems, identifiedNewsItem
       quotedSourceRef: item.quoteStatus === 'text_found' ? (isExactLineMessageId_(item.quotedMessageId) && sourceRefs[item.quotedMessageId]) || '本次素材未包含可信引用原文' : '',
       text: item.text
     };
+  });
+}
+
+// 只替換模型文案中的作者代號。原始新聞、手動註記及跨請求快取保留原文。
+function resolveWeeklyEditorialSpeakers_(partition, speakers, conversationId, deadline) {
+  let names;
+  function display(value, limit) {
+    const resolved = String(value || '').replace(/〔群友\d+〕/g, function(token) {
+      const id = speakers.get(token);
+      if (!id) return '一位群友';
+      if (!names) {
+        names = new Map();
+        try {
+          getMemberMemories_(conversationId, deadline).forEach(function(member) {
+            if (member.nickname && !containsWeeklyEditorialUrl_(member.nickname)) names.set(member.userId, member.nickname);
+          });
+        } catch (ignore) { /* 讀不到稱呼時，週報仍可送出。 */ }
+      }
+      return names.get(id) || '一位群友';
+    });
+    return truncateWeeklyEditorialText_(resolved, limit);
+  }
+  return Object.assign({}, partition, {
+    openingComment: display(partition.openingComment, MAX_WEEKLY_EDITORIAL_OPENING_LENGTH),
+    newsClusters: partition.newsClusters.map(function(cluster) {
+      return Object.assign({}, cluster, { title: display(cluster.title, MAX_WEEKLY_EDITORIAL_CLUSTER_TITLE_LENGTH) });
+    }),
+    conversationTopics: partition.conversationTopics.map(function(topic) {
+      return Object.assign({}, topic, {
+        title: display(topic.title, MAX_WEEKLY_EDITORIAL_CONVERSATION_TITLE_LENGTH),
+        summary: display(topic.summary, MAX_WEEKLY_EDITORIAL_CONVERSATION_SUMMARY_LENGTH),
+        talkingPoint: display(topic.talkingPoint, MAX_WEEKLY_EDITORIAL_TALKING_POINT_LENGTH)
+      });
+    })
   });
 }
 
@@ -505,7 +548,11 @@ function truncateWeeklyEditorialText_(value, maxLength) {
   const safeMaxLength = Math.max(0, Number(maxLength) || 0);
   if (!safeMaxLength || text.length <= safeMaxLength) return text;
   // 與 LINE 分段共用配對字元邊界，避免話題、模型輸入及快取留下半個字元。
-  const sliceIndex = getLineMessageSafeSliceIndex_(text, Math.max(0, safeMaxLength - 1));
+  let sliceIndex = getLineMessageSafeSliceIndex_(text, Math.max(0, safeMaxLength - 1));
+  // 匿名標記須完整保留到展示階段；剛好切在其中時，從標記開頭省略。
+  const markerStart = text.lastIndexOf('〔', sliceIndex - 1);
+  const marker = markerStart >= 0 && /^〔群友\d+〕/.exec(text.slice(markerStart));
+  if (marker && markerStart + marker[0].length > sliceIndex) sliceIndex = markerStart;
   return text.slice(0, sliceIndex).trim() + '…';
 }
 
@@ -560,6 +607,7 @@ function buildWeeklyEditorialDigestPrompt_(newsPayload, conversationPayload) {
     '3. 若對話與新聞重複，不要重述新聞，只保留對話額外形成的觀點。',
     '4. relatedNewsIds 可以是空陣列，只能使用提供的 itemId。',
     '5. title 最多 60 字、summary 最多 160 字、talkingPoint 最多 100 字。',
+    '提到特定發言者時原樣保留該筆 userAlias 的完整括號與編號，送出時會換成本群稱呼。',
     '可選 openingComment。只根據下列素材，用小浣口吻寫一兩句週報開頭，最多約 120 字。用純文字，禁止 Markdown、星號、網址或捏造事件。沒有合適句子就省略。',
     '',
     '輸出契約：',
@@ -577,7 +625,7 @@ function buildWeeklyEditorialCacheKey_(conversationId, newsPayload, conversation
   const conversationHash = computeWeeklyEditorialInputHash_(String(conversationId || '')).slice(0, 16);
   const inputHash = computeWeeklyEditorialInputHash_(JSON.stringify({
     version: WEEKLY_EDITORIAL_CACHE_VERSION,
-    format: 'opening-comment-1',
+    format: 'speaker-markers-1',
     news: newsPayload || [],
     conversations: conversationPayload || []
   }));

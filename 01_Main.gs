@@ -150,7 +150,7 @@ function handleLineEvent(event, webhookStartedAtMs, fromWebhook) {
     if (imageSet && Number.isInteger(imageSet.index) && imageSet.index > 1) return;
     const pendingReceipt = {};
     const pendingImageDelivery = deliverPendingReply_(conversationId, event.replyToken, function(pendingReply) {
-      return getBotTextPendingDelivery_(pendingReply.text, false) + '\n\n這張圖片尚未分析，請再傳一次。';
+      return getBotTextPendingDelivery_(pendingReply.text, false, pendingReply.replyMode) + '\n\n這張圖片尚未分析，請再傳一次。';
     }, pendingReceipt);
     if (pendingImageDelivery) {
       logAssistantReplyToSheet(event, conversationId, pendingImageDelivery.text, pendingImageDelivery.replyMode || 'pending_reply_delivery', pendingReceipt);
@@ -187,7 +187,6 @@ function handleLineEvent(event, webhookStartedAtMs, fromWebhook) {
 
   const commandInfo = parseCommand(userText);
   const directCall = userText.includes('#小浣') || isLineBotMention_(event.message);
-  const searchTargets = commandInfo.mode === 'chat' ? getLineWebSearchTargets_(commandInfo.userPrompt) : [];
   const canRunFixedCommands = sourceType === 'user' || hasTriggerPrefix(userText);
   const helpText = canRunFixedCommands && getHelpTextByCommand_(userText);
   const cleanupInfo = canRunFixedCommands && getCleanupCommandInfo_(userText);
@@ -205,12 +204,20 @@ function handleLineEvent(event, webhookStartedAtMs, fromWebhook) {
   turnContext.quoteLookup = quoteLookup;
   const quotesBot = isLineQuoteOfDeliveredBot_(event, turnContext.lineChatState, textQuote, before);
   const quoteFastLane = quotesBot && !isLineChatClosingNoise_(userText);
-  const directSearch = isGroupLike && searchTargets.length > 0 && (LINE_BOT_ADDRESS_PATTERN.test(userText) ||
-    !quotedMessageId && hasRecentLineSearchClarification_(turnContext.lineChatState, turnContext.currentUserId, before));
-  const directRequest = directCall || directSearch;
+  const awaitingSubject = commandInfo.mode === 'chat' &&
+    hasRecentLineSearchClarification_(turnContext.lineChatState, turnContext.currentUserId, before) &&
+    (!quotedMessageId || quotesBot && textQuote.sentAtMs === turnContext.lineChatState.searchClarifications[turnContext.currentUserId]);
+  const followUpText = awaitingSubject ? getLineSearchFollowUpText_(event.message) : '';
+  const searchTargets = commandInfo.mode === 'chat' ? getLineWebSearchTargets_(followUpText || commandInfo.userPrompt) : [];
+  const namedSearch = LINE_BOT_ADDRESS_PATTERN.test(userText);
+  const directSearch = isGroupLike && searchTargets.length > 0 && (namedSearch || !!followUpText);
   const playfulFastLane = isGroupLike && commandInfo.mode === 'chat' && isDirectLinePlayfulRequest_(userText);
   const memberRequest = commandInfo.mode === 'chat' && !helpText && !cleanupInfo
     ? getLineMemberMemoryRequest_(event.message.text, event.message, sourceType === 'user' || directCall || quoteFastLane) : null;
+  turnContext.bareSearchSubject = !!followUpText && !searchTargets.length && !memberRequest &&
+    !helpText && !cleanupInfo && isLineBareSearchSubject_(followUpText);
+  if (followUpText && (turnContext.bareSearchSubject || searchTargets.length)) commandInfo.userPrompt = followUpText;
+  const directRequest = directCall || directSearch || turnContext.bareSearchSubject;
   turnContext.memberMemoryRequest = memberRequest;
   // 可信文字先走文字路徑；包括誤用舊「看圖」指令的文字引用，也不下載它。
   const quoteIsText = textQuote.status === 'text_found' || textQuote.reason === 'assistant_message';
@@ -238,7 +245,8 @@ function handleLineEvent(event, webhookStartedAtMs, fromWebhook) {
   turnContext.weeklyNoteResearch = asksForNote ? getWeeklyNoteResearchIntent_(commandInfo.userPrompt) : null;
   const isResearchUrlRequest = commandInfo.mode === 'chat' && (memberRequest ? isLineUrlResearchRequest_(memberRequest.question, true)
     : asksForNote ? turnContext.weeklyNoteResearch.url
-    : isLineUrlResearchRequest_(commandInfo.userPrompt, sourceType === 'user' || directRequest || quoteFastLane || playfulFastLane));
+    : turnContext.bareSearchSubject && shouldUseWebReading(userText) ||
+      isLineUrlResearchRequest_(commandInfo.userPrompt, sourceType === 'user' || directRequest || quoteFastLane || playfulFastLane));
   // 看圖問題也屬圖片輸入；先遮蔽編碼，再交給 Sheet 或 Pending Reply 流程。
   if (isQuotedImageRequest) {
     userText = redactAiMediaText_(userText);
@@ -254,25 +262,33 @@ function handleLineEvent(event, webhookStartedAtMs, fromWebhook) {
     textQuote: textQuote
   });
 
+  if (followUpText && isLineSearchCancellation_(followUpText)) {
+    const cleared = clearLineSearchClarification_(chatKey, turnContext.currentUserId, turnContext.lineChatState.searchClarifications[turnContext.currentUserId]);
+    sendLineReplyWithLog_(event, conversationId, turnContext, { mode: 'web_search_cancel',
+      text: cleared ? '這次搜尋補問已取消。' : '暫時無法取消，請再說一次「取消搜尋」。' });
+    return;
+  }
+
   // ======================================================
   // Pending Reply 優先交付
   // ======================================================
 
-  // 沿用任何文字都可交付 pending 的例外；是否追加引用提醒另由當前 request 判斷。
+  // 週報和待回覆清理使用本次 reply token；清理確認前也不能搶先交付待刪的通知。
   const pendingReceipt = {};
   const pendingHot = isGroupLike && getLineHotChat_(turnContext.lineChatState, before, Date.now());
   const pendingChain = pendingHot ? pendingHot.chain : 0;
-  const pendingDelivery = deliverPendingReply_(conversationId, event.replyToken, function(pendingReply) {
+  const controlsPending = cleanupInfo && cleanupInfo.key === 'pending_replies';
+  const pendingDelivery = commandInfo.mode !== 'weekly_news' && !controlsPending && deliverPendingReply_(conversationId, event.replyToken, function(pendingReply) {
     // 引用／網址研究不趁交付舊結果時轉成新聞收件；保留 Pending Reply 優先交付。
     const enqueueResult = isTextQuoteRequest || isQuotedImageRequest || isResearchUrlRequest || asksForNote || memberRequest || !shouldUseWebReading(userText)
       ? null : handleSilentNewsUrlMessage_(event, conversationId, userText);
-    return getBotTextPendingDelivery_(pendingReply.text, !!(enqueueResult && enqueueResult.ok)) +
+    return getBotTextPendingDelivery_(pendingReply.text, !!(enqueueResult && enqueueResult.ok), pendingReply.replyMode) +
       (isTextQuoteRequest ? '\n\n這則引用問題尚未處理，請重新引用再問一次。' :
         isQuotedImageRequest ? (commandInfo.mode === 'image_analysis' ? '\n\n這張圖片尚未分析，請重新回覆圖片再問一次。' : '\n\n這則引用尚未處理，請重新引用再問一次。') :
         isResearchUrlRequest ? '\n\n這個網址問題尚未研究，請再問一次。' :
         memberRequest ? '\n\n這則個人記憶指令尚未處理，請再叫我一次。' :
         asksForNote && (directCall || sourceType === 'user' || quoteFastLane) ? '\n\n這筆註記尚未處理，請再叫我一次。' :
-        searchTargets.length && (directRequest || quoteFastLane || sourceType === 'user') ? '\n\n這則搜尋尚未處理，請再問一次。' : '');
+        (searchTargets.length || turnContext.bareSearchSubject) && (directRequest || quoteFastLane || sourceType === 'user') ? '\n\n這則搜尋尚未處理，請再問一次。' : '');
   }, pendingReceipt);
 
   if (pendingDelivery) {
@@ -368,6 +384,12 @@ function handleLineEvent(event, webhookStartedAtMs, fromWebhook) {
   }
   let deliveredChat;
   try {
+    // 裸主題和僅憑補問資格才受理的搜尋動詞，都要在取得回覆資格後重新核對。
+    if (turnContext.bareSearchSubject || directSearch && !directCall && !namedSearch && !quoteFastLane) {
+      const state = readLineChatState_(chatKey);
+      if (!hasRecentLineSearchClarification_(state, turnContext.currentUserId, before) ||
+          state.searchClarifications[turnContext.currentUserId] !== turnContext.lineChatState.searchClarifications[turnContext.currentUserId]) return;
+    }
     if (fixedReply) {
       fixedReply.leaseId = reserved.id;
       sendLineReplyWithLog_(event, conversationId, turnContext, fixedReply);
@@ -591,7 +613,7 @@ function buildLineChatReply_(event, conversationId, text, executionContext, deci
   const noteAck = note ? formatWeeklyNoteAcknowledgement_(note) : '';
   const research = noteAck ? context.weeklyNoteResearch : null;
   const searchText = research ? research.question : text;
-  const searchTargets = easterEgg ? [] : getLineWebSearchTargets_(searchText);
+  const searchTargets = context.bareSearchSubject ? [text] : easterEgg ? [] : getLineWebSearchTargets_(searchText);
   const search = research ? research.search : searchTargets.length > 0;
   const hasNoteSubject = note && note.status === 'ok' && (note.saved.length || note.existing.length);
   if (search && !hasNoteSubject && lineSearchNeedsSubject_(searchTargets, searchText, context.textQuote)) {
